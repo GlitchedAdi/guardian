@@ -1,0 +1,3 @@
+class LocationRepository {
+  const LocationRepository();
+}
