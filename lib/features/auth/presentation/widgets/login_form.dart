@@ -150,13 +150,6 @@ class _LoginFormState extends ConsumerState<LoginForm> {
             ),
           ],
         ),
-        SizedBox(
-          width: double.infinity,
-          child: TextButton(
-            onPressed: isLoading ? null : () => context.goNamed('user'),
-            child: const Text('Continue as User'),
-          ),
-        ),
       ],
     );
   }
