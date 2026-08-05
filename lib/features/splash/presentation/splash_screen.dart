@@ -1,16 +1,20 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-class SplashScreen extends StatefulWidget {
+import '../../auth/models/auth_route_target.dart';
+import '../../auth/providers/auth_providers.dart';
+
+class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
 
   @override
-  State<SplashScreen> createState() => _SplashScreenState();
+  ConsumerState<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen>
+class _SplashScreenState extends ConsumerState<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _fadeAnimation;
@@ -36,7 +40,14 @@ class _SplashScreenState extends State<SplashScreen>
       return;
     }
 
-    context.goNamed('login');
+    final AuthRouteTarget routeTarget =
+        await ref.read(initialAuthRouteProvider.future);
+    ref.read(authListenerEnabledProvider.notifier).enable();
+    if (!mounted) {
+      return;
+    }
+
+    context.goNamed(routeTarget.routeName);
   }
 
   @override
