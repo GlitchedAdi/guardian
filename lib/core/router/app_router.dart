@@ -6,7 +6,7 @@ import '../../features/auth/presentation/forgot_password_screen.dart';
 import '../../features/auth/presentation/register_screen.dart';
 import '../../features/admin/presentation/admin_dashboard.dart';
 import '../../features/splash/presentation/splash_screen.dart';
-import '../../features/user/presentation/user_dashboard.dart';
+import '../../features/dashboard/presentation/dashboard_screen.dart';
 
 class AppRouter {
   const AppRouter._();
@@ -64,7 +64,7 @@ class AppRouter {
         path: userPath,
         name: 'user',
         builder: (BuildContext context, GoRouterState state) {
-          return const UserDashboard();
+          return const DashboardScreen();
         },
       ),
     ],
