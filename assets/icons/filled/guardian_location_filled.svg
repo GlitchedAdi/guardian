@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <defs>
+    <mask id="cutout">
+      <path d="M12 2.5 L 20.5 5.5 V 11.5 C 20.5 17 13.5 21 12 21.5 C 10.5 21 3.5 17 3.5 11.5 V 5.5 Z" fill="white" />
+      <path d="M 12 18 C 16.5 13.5 16.5 10.5 16.5 8 A 4.5 4.5 0 0 0 7.5 8 C 7.5 10.5 7.5 13.5 12 18 Z" fill="black" stroke="black" stroke-width="1.75" stroke-linejoin="round"/>
+      <circle cx="12" cy="8" r="1.7" fill="white" stroke="white" stroke-width="0.5"/>
+    </mask>
+  </defs>
+  <path d="M12 2.5 L 20.5 5.5 V 11.5 C 20.5 17 13.5 21 12 21.5 C 10.5 21 3.5 17 3.5 11.5 V 5.5 Z" fill="#FFFFFF" mask="url(#cutout)"/>
+</svg>

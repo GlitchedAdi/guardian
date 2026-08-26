@@ -1,36 +1,157 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/constants/guardian_icons.dart';
+import '../../../../core/widgets/guardian_icon.dart';
+import '../../../../core/theme/theme.dart';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GuardianHeader — Locked design for Guardian Home Screen.
+// Top Left: Shield logo + "Guardian" + Current Date + Greeting.
+// Top Right: Protected Status Chip.
+// No settings button, no placeholder icon, no emojis, minimal spacing.
+// ─────────────────────────────────────────────────────────────────────────────
 class GuardianHeader extends StatelessWidget {
   const GuardianHeader({super.key});
 
+  String _greeting() {
+    final hour = DateTime.now().hour;
+    if (hour < 12) return 'Good Morning,';
+    if (hour < 17) return 'Good Afternoon,';
+    return 'Good Evening,';
+  }
+
+  String _formattedDate() {
+    final now = DateTime.now();
+    const weekdays = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday'
+    ];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
+    return '${weekdays[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final textTheme = context.textTheme;
+    final colors = context.colors;
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '🛡 Guardian',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.bold,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Guardian Brand Row: Shield asset + Guardian + Date
+              Row(
+                children: [
+                  const GuardianIcon(
+                    outlineAsset: GuardianIcons.home,
+                    filledAsset: GuardianIcons.homeFilled,
+                    isSelected: false,
+                    size: 18,
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(
+                    'Guardian',
+                    style: textTheme.labelMedium?.copyWith(
+                      color: AppColors.outline,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Container(
+                    width: 3,
+                    height: 3,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: AppColors.outline.withValues(alpha: 0.5),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(
+                    _formattedDate(),
+                    style: textTheme.labelSmall?.copyWith(
+                      color: AppColors.outline.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            SizedBox(height: 4),
-            Text(
-              'Good Evening, Aditya',
-              style: TextStyle(
-                fontSize: 16,
-                color: Colors.grey,
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                '${_greeting()} Aditya',
+                style: textTheme.headlineSmall?.copyWith(
+                  color: colors.onSurface,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-        IconButton(
-          onPressed: () {},
-          icon: const Icon(Icons.settings_rounded),
+
+        // Protected status chip
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm + 2,
+            vertical: AppSpacing.xxs + 2,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: AppBorderRadius.pill,
+            color: const Color(0xFF4ADE80).withValues(alpha: 0.10),
+            border: Border.all(
+              color: const Color(0xFF4ADE80).withValues(alpha: 0.30),
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Color(0xFF4ADE80),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Color(0xFF4ADE80),
+                      blurRadius: 4,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Protected',
+                style: textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFF4ADE80),
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
