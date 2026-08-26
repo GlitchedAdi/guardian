@@ -106,7 +106,7 @@ class _GuardianHaloState extends State<GuardianHalo>
   // -- Physics constants --
   static const int _count = 6;
   static const double _itemWidth = 92.0;
-  static const double _sensitivityFactor = 0.5; // Significant reduction
+  static const double _sensitivityFactor = 0.75; // Tuned: responsive yet heavy
 
   // -- Layout geometry --
 
@@ -360,10 +360,11 @@ class _GuardianHaloState extends State<GuardianHalo>
             // Icon bounds state scaling. edgeFade drives the far/opposite item to 0
             // as it nears ±count/2, so the off-centre wrap-around swap is never
             // visible (matters on wide screens where that slot isn't already
-            // off-screen). Items within 2 slots keep the existing opacity exactly.
+            // off-screen). Items within 2 slots keep a clearly visible floor so
+            // the neighbouring icons read as thin outlines on the dock.
             final double edgeFade =
                 (1.0 - (relativePos.abs() - 2.0)).clamp(0.0, 1.0);
-            final double opacity = (0.40 + focus * 0.60) * edgeFade;
+            final double opacity = (0.65 + focus * 0.35) * edgeFade;
 
             return Positioned(
               bottom: currentBottom,

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/constants/guardian_icons.dart';
 import '../../../../core/widgets/guardian_icon.dart';
 import '../../../../core/theme/theme.dart';
+import '../../../auth/providers/auth_providers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GuardianHeader — Locked design for Guardian Home Screen.
@@ -10,14 +12,15 @@ import '../../../../core/theme/theme.dart';
 // Top Right: Protected Status Chip.
 // No settings button, no placeholder icon, no emojis, minimal spacing.
 // ─────────────────────────────────────────────────────────────────────────────
-class GuardianHeader extends StatelessWidget {
+class GuardianHeader extends ConsumerWidget {
   const GuardianHeader({super.key});
 
   String _greeting() {
     final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good Morning,';
-    if (hour < 17) return 'Good Afternoon,';
-    return 'Good Evening,';
+    if (hour >= 5 && hour < 12) return 'Good Morning';
+    if (hour >= 12 && hour < 17) return 'Good Afternoon';
+    if (hour >= 17 && hour < 21) return 'Good Evening';
+    return 'Good Night';
   }
 
   String _formattedDate() {
@@ -49,9 +52,10 @@ class GuardianHeader extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final textTheme = context.textTheme;
     final colors = context.colors;
+    final displayName = ref.watch(currentUserDisplayNameProvider);
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -99,7 +103,9 @@ class GuardianHeader extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.xs),
               Text(
-                '${_greeting()} Aditya',
+                displayName == null
+                    ? _greeting()
+                    : '${_greeting()}, $displayName',
                 style: textTheme.headlineSmall?.copyWith(
                   color: colors.onSurface,
                   fontWeight: FontWeight.w700,

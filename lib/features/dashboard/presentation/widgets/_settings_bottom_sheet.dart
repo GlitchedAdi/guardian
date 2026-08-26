@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/theme.dart';
+import '../../../auth/models/auth_role.dart';
+import '../../../auth/providers/auth_providers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Settings bottom sheet – opened by GuardianHeader settings icon.
@@ -15,14 +18,43 @@ void showSettingsSheet(BuildContext context) {
   );
 }
 
-class _SettingsSheet extends StatelessWidget {
+class _SettingsSheet extends ConsumerWidget {
   const _SettingsSheet();
 
+  Future<void> _handleLogout(BuildContext context, WidgetRef ref) async {
+    // Capture context-bound objects before the await so they are not read
+    // across an async gap once the sheet may have been torn down.
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final authController = ref.read(authControllerProvider.notifier);
+
+    // Reuses the existing controller; logout() is guarded and never throws.
+    await authController.logout();
+
+    if (!context.mounted) return;
+
+    if (ref.read(authControllerProvider).hasError) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not log out. Please try again.')),
+      );
+    } else {
+      // Close the sheet and let the auth listener in main.dart route to login.
+      navigator.pop();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final textTheme = context.textTheme;
     final colors = context.colors;
     final bottomPadding = MediaQuery.viewInsetsOf(context).bottom;
+
+    final displayName = ref.watch(currentUserDisplayNameProvider);
+    final role = ref.watch(currentAppUserProvider).value?.role;
+    final roleLabel =
+        role == AuthRole.admin ? 'Guardian Admin' : 'Guardian User';
+    final profileSubtitle =
+        displayName == null ? roleLabel : '$displayName · $roleLabel';
 
     return Container(
       margin: const EdgeInsets.all(AppSpacing.md),
@@ -75,7 +107,7 @@ class _SettingsSheet extends StatelessWidget {
           _SettingsTile(
             icon: Icons.person_outline_rounded,
             label: 'Profile',
-            subtitle: 'Aditya · Guardian User',
+            subtitle: profileSubtitle,
           ),
           _SettingsTile(
             icon: Icons.notifications_outlined,
@@ -117,7 +149,7 @@ class _SettingsSheet extends StatelessWidget {
           const SizedBox(height: AppSpacing.sm),
 
           // Logout
-          _LogoutTile(),
+          _LogoutTile(onTap: () => _handleLogout(context, ref)),
         ],
       ),
     );
@@ -176,6 +208,10 @@ class _SettingsTile extends StatelessWidget {
 }
 
 class _LogoutTile extends StatelessWidget {
+  const _LogoutTile({required this.onTap});
+
+  final VoidCallback onTap;
+
   @override
   Widget build(BuildContext context) {
     final textTheme = context.textTheme;
@@ -202,7 +238,7 @@ class _LogoutTile extends StatelessWidget {
           fontWeight: FontWeight.w600,
         ),
       ),
-      onTap: () {},
+      onTap: onTap,
     );
   }
 }

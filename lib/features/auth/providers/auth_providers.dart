@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/app_user.dart';
 import '../models/auth_credentials.dart';
 import '../models/auth_registration_request.dart';
 import '../repositories/auth_repository.dart';
@@ -39,6 +40,35 @@ final authListenerEnabledProvider =
 
 final initialAuthRouteProvider = FutureProvider.autoDispose((ref) {
 	return ref.watch(authRepositoryProvider).resolveInitialRoute();
+});
+
+/// The signed-in user's Firestore profile, or `null` when signed out.
+///
+/// Rebuilds only when the Firebase auth user changes (login/logout) — not on
+/// every widget build — so the dashboard reads cached profile data without
+/// issuing a Firestore read per frame.
+final currentAppUserProvider = FutureProvider<AppUser?>((ref) async {
+	final User? firebaseUser = await ref.watch(authStateChangesProvider.future);
+	if (firebaseUser == null) {
+		return null;
+	}
+	return ref.watch(firestoreUserServiceProvider).fetchUser(firebaseUser.uid);
+});
+
+/// Resolved display name for the signed-in user, or `null` while loading / when
+/// unknown. Prefers the Firestore profile name, then the email local-part;
+/// never returns a hardcoded placeholder.
+final currentUserDisplayNameProvider = Provider<String?>((ref) {
+	final AppUser? user = ref.watch(currentAppUserProvider).value;
+	if (user == null) {
+		return null;
+	}
+	final String name = user.name.trim();
+	if (name.isNotEmpty) {
+		return name;
+	}
+	final String localPart = user.email.split('@').first.trim();
+	return localPart.isNotEmpty ? localPart : null;
 });
 
 final authControllerProvider =
