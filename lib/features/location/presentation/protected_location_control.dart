@@ -13,8 +13,8 @@ import 'location_text.dart';
 // Protected person: location sharing consent and its honest state.
 // Two separate things are shown separately: their choice (the switch, stored
 // as the consent document) and whether this device can actually provide a
-// location (OS permission / services). "On" never implies "sent": only a
-// stored fix's own time is shown as sent.
+// location (OS permission / services). "On" never implies "sent": only a fix
+// the server confirmed storing is shown as sent (see LocationRepository).
 // ─────────────────────────────────────────────────────────────────────────────
 class ProtectedLocationControl extends ConsumerStatefulWidget {
   const ProtectedLocationControl({super.key, required this.relationshipId});
@@ -176,7 +176,12 @@ class _StatusLines extends StatelessWidget {
         lines.add('On. Last sent ${LocationText.age(latest.recordedAt, now)}.');
       }
       final LocationFailure? failed = activity.lastFailure;
-      if (failed != null && settingsFor == null) {
+      // A write that wasn't confirmed in time can still be stored later; once
+      // the server confirms that fix (or a newer one), the failure is over.
+      final DateTime? unconfirmed = activity.unconfirmedFixAt;
+      final bool confirmedSince =
+          unconfirmed != null && latest != null && !latest.recordedAt.isBefore(unconfirmed);
+      if (failed != null && settingsFor == null && !confirmedSince) {
         lines.add('${LocationText.failure(failed)} Guardian will try again.');
       }
     }

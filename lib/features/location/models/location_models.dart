@@ -98,6 +98,9 @@ class ProtectedPersonLocationShare {
 
   /// When they turned sharing on (server time; null while pending).
   final DateTime? enabledAt;
+
+  /// The latest location the server has confirmed storing (never a write
+  /// still pending on this device). Stored is not the same as seen.
   final SharedLocation? latest;
 
   static ProtectedPersonLocationShare fromMap(Map<String, dynamic> map) {
@@ -132,13 +135,16 @@ enum LocationFailure {
   timeout,
   unavailable,
 
-  /// The write couldn't reach the server in time (it may still be queued; the
-  /// rules make sure an older location never replaces a newer one).
+  /// The server didn't confirm the write in time. It may still be queued and
+  /// arrive later (the rules make sure an older location never replaces a
+  /// newer one), so this says only that it isn't confirmed.
   network,
 
-  /// The rules refused it: the relationship is no longer accepted, or sharing
-  /// was turned off.
-  notPermitted,
+  /// The server refused the write. The response doesn't say why: the
+  /// relationship may no longer be accepted, sharing may have been turned off
+  /// elsewhere, or the fix wasn't newer than the stored one or its time was
+  /// out of range. So no cause is claimed.
+  refused,
 
   /// Nobody to share with (no accepted family members).
   noRecipients,

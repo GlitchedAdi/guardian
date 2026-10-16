@@ -113,7 +113,20 @@ class _LoginFormState extends ConsumerState<LoginForm> {
                     return;
                   }
 
-                  final routeTarget = await ref.read(initialAppRouteProvider.future);
+                  // Where to go is resolved, never assumed. If that can't
+                  // finish promptly, the start screen shows it (with Try
+                  // again and Sign out) rather than guessing a home.
+                  final ProviderSubscription<Future<AuthRouteTarget>> route =
+                      ref.listenManual(initialAppRouteProvider.future, (_, _) {});
+                  final AuthRouteTarget routeTarget;
+                  try {
+                    routeTarget = await route.read().timeout(routeResolutionSlowAfter);
+                  } catch (_) {
+                    if (context.mounted) context.goNamed('splash');
+                    return;
+                  } finally {
+                    route.close();
+                  }
                   if (!context.mounted) {
                     return;
                   }

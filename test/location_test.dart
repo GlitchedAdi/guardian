@@ -52,7 +52,12 @@ class _Db implements FirebaseFirestore {
     return Future<void>.value();
   }
 
-  void emit(String path, Map<String, dynamic>? data) => watchers[path]!.add(_Snap(data));
+  /// Listen options per watched path.
+  final Map<String, bool> includeMetadataChanges = <String, bool>{};
+
+  /// [pending]: the snapshot carries this device's own unconfirmed write.
+  void emit(String path, Map<String, dynamic>? data, {bool pending = false}) =>
+      watchers[path]!.add(_Snap(data, pending: pending));
 
   @override
   CollectionReference<Map<String, dynamic>> collection(String path) => _Collection(this, path);
@@ -111,17 +116,22 @@ class _Doc implements DocumentReference<Map<String, dynamic>> {
   Stream<DocumentSnapshot<Map<String, dynamic>>> snapshots({
     bool includeMetadataChanges = false,
     ListenSource source = ListenSource.defaultSource,
-  }) =>
-      (_db.watchers[path] ??= StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast())
-          .stream;
+  }) {
+    _db.includeMetadataChanges[path] = includeMetadataChanges;
+    return (_db.watchers[path] ??= StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast())
+        .stream;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _Snap implements DocumentSnapshot<Map<String, dynamic>> {
-  _Snap(this._data);
+  _Snap(this._data, {bool pending = false}) : metadata = _Meta(pending);
   final Map<String, dynamic>? _data;
+
+  @override
+  final SnapshotMetadata metadata;
 
   @override
   Map<String, dynamic>? data() => _data;
@@ -131,6 +141,16 @@ class _Snap implements DocumentSnapshot<Map<String, dynamic>> {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Meta implements SnapshotMetadata {
+  _Meta(this.hasPendingWrites);
+
+  @override
+  final bool hasPendingWrites;
+
+  @override
+  bool get isFromCache => hasPendingWrites;
 }
 
 class _Batch implements WriteBatch {
@@ -489,11 +509,99 @@ void main() {
       }
 
       FirebaseException fe(String code) => FirebaseException(plugin: 'cloud_firestore', code: code);
-      expect(await failureFor(fe('permission-denied')), LocationFailure.notPermitted);
-      expect(await failureFor(fe('not-found')), LocationFailure.notPermitted);
+      expect(await failureFor(fe('permission-denied')), LocationFailure.refused);
+      expect(await failureFor(fe('not-found')), LocationFailure.refused);
       expect(await failureFor(fe('unavailable')), LocationFailure.network);
       expect(await failureFor(fe('deadline-exceeded')), LocationFailure.network);
       expect(await failureFor(fe('internal')), LocationFailure.writeFailed);
+      expect(await failureFor(fe('unauthenticated')), LocationFailure.writeFailed);
+    });
+
+    test('a refusal claims no cause: not closure, not sharing off, not expiry', () {
+      final String refused = LocationText.failure(LocationFailure.refused).toLowerCase();
+      for (final String claim in <String>[
+        'no longer', 'ended', 'closed', 'removed', 'turned off', 'expired', 'not allowed', 'connection',
+      ]) {
+        expect(refused, isNot(contains(claim)), reason: claim);
+      }
+      final String network = LocationText.failure(LocationFailure.network).toLowerCase();
+      expect(network, contains('confirm'), reason: 'a timed-out write may still arrive');
+      expect(network, isNot(contains('not sent')));
+    });
+
+    test('watchers listen with metadata changes, so confirmation is seen', () async {
+      final StreamSubscription<ProtectedPersonLocationShare?> a = repo.watchProtectedPersonShare('r1').listen((_) {});
+      final StreamSubscription<SharedLocation?> b = repo.watchGuardianLocation('r1').listen((_) {});
+      await pumpEventQueue();
+      expect(db.includeMetadataChanges[pp], isTrue);
+      expect(db.includeMetadataChanges['guardian_relationships/r1/locations/guardian'], isTrue);
+      await a.cancel();
+      await b.cancel();
+    });
+
+    Map<String, dynamic> stored(DateTime at, {double lat = 1.0, bool confirmed = true}) => <String, dynamic>{
+          'enabledAt': Timestamp.fromDate(_t),
+          'latitude': lat,
+          'longitude': 2.0,
+          'recordedAt': Timestamp.fromDate(at),
+          // Firestore shows a pending server timestamp as null.
+          'updatedAt': confirmed ? Timestamp.fromDate(at.add(const Duration(seconds: 1))) : null,
+        };
+
+    test("a pending local write is never shown as stored; it is once the server confirms it", () async {
+      final DateTime older = _t;
+      final DateTime newer = _t.add(const Duration(minutes: 15));
+      final List<ProtectedPersonLocationShare?> seen = <ProtectedPersonLocationShare?>[];
+      final StreamSubscription<ProtectedPersonLocationShare?> sub =
+          repo.watchProtectedPersonShare('r1').listen(seen.add);
+      db.emit(pp, stored(older));
+      db.emit(pp, stored(newer, lat: 9.0, confirmed: false), pending: true);
+      db.emit(pp, stored(newer, lat: 9.0));
+      await pumpEventQueue();
+
+      expect(seen.map((ProtectedPersonLocationShare? s) => s!.latest!.recordedAt), <DateTime>[older, older, newer]);
+      expect(seen[1]!.latest!.latitude, 1.0, reason: 'the pending coordinates are not shown either');
+      expect(seen[1]!.enabledAt, _t, reason: 'still on while the update is pending');
+      expect(seen[2]!.latest!.latitude, 9.0);
+      expect(seen[2]!.latest!.receivedAt, isNotNull);
+      await sub.cancel();
+    });
+
+    test('a pending write the server refuses rolls back; the confirmed location never changed', () async {
+      final List<ProtectedPersonLocationShare?> seen = <ProtectedPersonLocationShare?>[];
+      final StreamSubscription<ProtectedPersonLocationShare?> sub =
+          repo.watchProtectedPersonShare('r1').listen(seen.add);
+      db.emit(pp, stored(_t));
+      db.emit(pp, stored(_t.add(const Duration(minutes: 15)), confirmed: false), pending: true);
+      db.emit(pp, stored(_t)); // Firestore's rollback after the refusal
+      await pumpEventQueue();
+      expect(seen.map((ProtectedPersonLocationShare? s) => s!.latest!.recordedAt), everyElement(_t));
+      await sub.cancel();
+    });
+
+    test('with only a pending write known (e.g. restarted offline), no location is claimed', () async {
+      final List<ProtectedPersonLocationShare?> seen = <ProtectedPersonLocationShare?>[];
+      final StreamSubscription<ProtectedPersonLocationShare?> sub =
+          repo.watchProtectedPersonShare('r1').listen(seen.add);
+      db.emit(pp, stored(_t, confirmed: false), pending: true);
+      await pumpEventQueue();
+      expect(seen.single, isNotNull, reason: 'sharing is still on');
+      expect(seen.single!.latest, isNull);
+      await sub.cancel();
+    });
+
+    test("the guardian's own pending share is not shown until the server confirms it", () async {
+      const String g = 'guardian_relationships/r1/locations/guardian';
+      final List<SharedLocation?> seen = <SharedLocation?>[];
+      final StreamSubscription<SharedLocation?> sub = repo.watchGuardianLocation('r1').listen(seen.add);
+      db.emit(g, null);
+      db.emit(g, stored(_t, confirmed: false), pending: true);
+      db.emit(g, stored(_t));
+      await pumpEventQueue();
+      expect(seen[0], isNull);
+      expect(seen[1], isNull, reason: 'pending: nothing confirmed yet');
+      expect(seen[2]!.recordedAt, _t);
+      await sub.cancel();
     });
 
     testWidgets('a write that never reaches the server is a network failure, not success', (tester) async {
@@ -655,22 +763,67 @@ void main() {
     test('a refused or failed write keeps the last real send time', () async {
       sharer.start('r1');
       await pumpEventQueue();
-      repo.failWith = LocationFailure.notPermitted;
-      source.fix = _fix(at: _t.add(const Duration(minutes: 15)));
+      final DateTime second = _t.add(const Duration(minutes: 15));
+      repo.failWith = LocationFailure.refused;
+      source.fix = _fix(at: second);
       timers.single.fire();
       await pumpEventQueue();
-      expect(sharer.activity.value.lastFailure, LocationFailure.notPermitted);
+      expect(sharer.activity.value.lastFailure, LocationFailure.refused);
       expect(sharer.activity.value.lastSentAt, _t, reason: 'the earlier fix is the last one sent');
+      expect(sharer.activity.value.unconfirmedFixAt, second);
 
       repo.failWith = LocationFailure.network;
       timers.single.fire();
       await pumpEventQueue();
       expect(sharer.activity.value.lastFailure, LocationFailure.network);
+      expect(sharer.activity.value.lastSentAt, _t);
 
       repo.failWith = null;
       timers.single.fire();
       await pumpEventQueue();
       expect(sharer.activity.value.lastFailure, isNull);
+      expect(sharer.activity.value.unconfirmedFixAt, isNull);
+      expect(sharer.activity.value.lastSentAt, second);
+    });
+
+    test('the send time moves only when the server confirms, never while the write is pending', () async {
+      repo.gate = Completer<void>();
+      sharer.start('r1');
+      await pumpEventQueue();
+      expect(repo.calls, <String>['record:r1'], reason: 'the write is in flight');
+      expect(sharer.activity.value.inProgress, isTrue);
+      expect(sharer.activity.value.lastSentAt, isNull);
+
+      repo.gate!.complete();
+      await pumpEventQueue();
+      expect(sharer.activity.value.inProgress, isFalse);
+      expect(sharer.activity.value.lastSentAt, _t);
+      expect(sharer.activity.value.lastFailure, isNull);
+    });
+
+    test('a transient network failure, then recovery on the next attempt', () async {
+      repo.failWith = LocationFailure.network;
+      sharer.start('r1');
+      await pumpEventQueue();
+      expect(sharer.activity.value.lastFailure, LocationFailure.network);
+      expect(sharer.activity.value.lastSentAt, isNull);
+      expect(sharer.activity.value.unconfirmedFixAt, _t);
+
+      repo.failWith = null;
+      source.fix = _fix(at: _t.add(const Duration(minutes: 15)));
+      timers.single.fire();
+      await pumpEventQueue();
+      expect(sharer.activity.value.lastFailure, isNull);
+      expect(sharer.activity.value.lastSentAt, _t.add(const Duration(minutes: 15)));
+    });
+
+    test('a failure before any write (no fix) leaves nothing unconfirmed', () async {
+      source.fixFailure = LocationFailure.timeout;
+      sharer.start('r1');
+      await pumpEventQueue();
+      expect(sharer.activity.value.lastFailure, LocationFailure.timeout);
+      expect(sharer.activity.value.unconfirmedFixAt, isNull);
+      expect(repo.calls, isEmpty);
     });
 
     test('after dispose, nothing runs', () async {

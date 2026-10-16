@@ -3,6 +3,7 @@
 // only while Guardian is in the foreground; the guardian shares deliberately,
 // once; every location carries its age and an outdated one says so. Nothing
 // here reads a users/{uid} profile.
+import 'dart:async';
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/material.dart';
@@ -293,6 +294,64 @@ void main() {
       expect(find.textContaining(LocationText.failure(LocationFailure.network)), findsOneWidget);
     });
 
+    testWidgets('a write still in flight is not shown as sent; the confirmed time stays', (tester) async {
+      _size(tester, 390, 1400);
+      repo.shares['r1'] =
+          ProtectedPersonLocationShare(enabledAt: DateTime(2026), latest: _at(const Duration(minutes: 20)));
+      repo.gate = Completer<void>();
+      await tester.pumpWidget(screen());
+      await tester.pumpAndSettle();
+
+      expect(repo.calls, <String>['record:r1'], reason: 'the write was attempted');
+      expect(find.text('On. Last sent 20 minutes ago.'), findsOneWidget);
+      expect(find.textContaining('just now'), findsNothing);
+
+      repo.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('On. Last sent just now.'), findsOneWidget);
+    });
+
+    testWidgets('a refused write claims no cause and keeps the confirmed time', (tester) async {
+      _size(tester, 390, 1400);
+      repo.shares['r1'] =
+          ProtectedPersonLocationShare(enabledAt: DateTime(2026), latest: _at(const Duration(minutes: 20)));
+      repo.failWith = LocationFailure.refused;
+      await tester.pumpWidget(screen());
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('On. Last sent 20 minutes ago.\n'
+            '${LocationText.failure(LocationFailure.refused)} Guardian will try again.'),
+        findsOneWidget,
+      );
+      expect(tester.widget<Switch>(_switch).value, isTrue, reason: 'their choice is unchanged');
+      for (final String claim in <String>['no longer', 'ended', 'turned off', 'expired']) {
+        expect(find.textContaining(claim), findsNothing, reason: claim);
+      }
+    });
+
+    testWidgets('a timed-out write that is confirmed later stops being reported as failed', (tester) async {
+      _size(tester, 390, 1400);
+      repo.shares['r1'] = ProtectedPersonLocationShare(enabledAt: DateTime(2026));
+      repo.failWith = LocationFailure.network;
+      await tester.pumpWidget(screen());
+      await tester.pumpAndSettle();
+      expect(
+        find.text('On. Waiting for the first location update.\n'
+            '${LocationText.failure(LocationFailure.network)} Guardian will try again.'),
+        findsOneWidget,
+      );
+
+      // The queued write reaches the server after all.
+      repo.push(() => repo.shares['r1'] = ProtectedPersonLocationShare(
+            enabledAt: DateTime(2026),
+            latest: FakeLocationRepository.shared(source.fix!),
+          ));
+      await tester.pumpAndSettle();
+      expect(find.text('On. Last sent just now.'), findsOneWidget);
+      expect(find.textContaining(LocationText.failure(LocationFailure.network)), findsNothing);
+    });
+
     testWidgets('sends about every 15 minutes only while Guardian is in the foreground',
         (tester) async {
       _size(tester, 390, 1400);
@@ -492,6 +551,41 @@ void main() {
       expect(find.text('You haven\'t shared your location.'), findsOneWidget);
     });
 
+    testWidgets('"Last shared" and the notice appear only once the server confirms', (tester) async {
+      _size(tester, 390, 1600);
+      repo.gate = Completer<void>();
+      await tester.pumpWidget(home());
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Share my location'));
+      await tester.tap(find.text('Share my location'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(repo.calls, <String>['share:r1'], reason: 'the write is in flight');
+      expect(find.text('You haven\'t shared your location.'), findsOneWidget);
+      expect(find.textContaining('Last shared'), findsNothing);
+      expect(find.textContaining('Location shared'), findsNothing);
+
+      repo.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Last shared just now.'), findsOneWidget);
+      expect(find.textContaining('Location shared with 1 family member'), findsOneWidget);
+    });
+
+    testWidgets('a refused share claims no cause and is never shown as shared', (tester) async {
+      _size(tester, 390, 1600);
+      repo.failWith = LocationFailure.refused;
+      await tester.pumpWidget(home());
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Share my location'));
+      await tester.tap(find.text('Share my location'));
+      await tester.pumpAndSettle();
+      expect(find.text(LocationText.failure(LocationFailure.refused)), findsOneWidget);
+      expect(find.textContaining('Location shared'), findsNothing);
+      expect(find.text('You haven\'t shared your location.'), findsOneWidget);
+      expect(find.textContaining('no longer'), findsNothing);
+    });
+
     testWidgets('keyboard: Tab reaches "Share my location"; Enter shares', (tester) async {
       _size(tester, 390, 1600);
       final SemanticsHandle handle = tester.ensureSemantics();
@@ -587,7 +681,7 @@ void main() {
         _size(tester, w, h);
         final FakeLocationRepository repo = FakeLocationRepository(shares: <String, ProtectedPersonLocationShare?>{
           'r1': ProtectedPersonLocationShare(latest: _at(const Duration(minutes: 42))),
-        })..failWith = LocationFailure.notPermitted;
+        })..failWith = LocationFailure.refused;
         await tester.pumpWidget(_app(
           const DashboardScreen(),
           repo: repo,
@@ -600,7 +694,7 @@ void main() {
         await tester.tap(find.text('Share my location'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(find.text(LocationText.failure(LocationFailure.notPermitted)), findsOneWidget);
+        expect(find.text(LocationText.failure(LocationFailure.refused)), findsOneWidget);
       });
 
       testWidgets('${w.toInt()}px ${scale}x: Location destination', (tester) async {

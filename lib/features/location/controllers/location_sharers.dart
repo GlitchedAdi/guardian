@@ -10,20 +10,25 @@ import '../services/device_location_source.dart';
 /// text. Never contains coordinates.
 @immutable
 class SharingActivity {
-  const SharingActivity({this.inProgress = false, this.lastSentAt, this.lastFailure});
+  const SharingActivity({this.inProgress = false, this.lastSentAt, this.lastFailure, this.unconfirmedFixAt});
 
   final bool inProgress;
 
-  /// recordedAt of the last fix this device successfully stored.
+  /// recordedAt of the last fix the server confirmed storing for this device.
   final DateTime? lastSentAt;
 
   /// Why the most recent attempt failed; null when it succeeded.
   final LocationFailure? lastFailure;
 
+  /// recordedAt of the fix whose write the most recent attempt couldn't
+  /// confirm (it may still be queued and arrive later); null otherwise.
+  final DateTime? unconfirmedFixAt;
+
   SharingActivity copyWith({bool? inProgress}) => SharingActivity(
         inProgress: inProgress ?? this.inProgress,
         lastSentAt: lastSentAt,
         lastFailure: lastFailure,
+        unconfirmedFixAt: unconfirmedFixAt,
       );
 }
 
@@ -89,7 +94,17 @@ class ProtectedPersonLocationSharer {
         _finish(SharingActivity(lastSentAt: previous));
         return;
       }
-      await _repository.recordProtectedPersonLocation(id, fix);
+      try {
+        await _repository.recordProtectedPersonLocation(id, fix);
+      } on LocationException catch (error) {
+        _finish(SharingActivity(lastSentAt: previous, lastFailure: error.failure, unconfirmedFixAt: fix.recordedAt));
+        return;
+      } catch (_) {
+        _finish(SharingActivity(
+            lastSentAt: previous, lastFailure: LocationFailure.writeFailed, unconfirmedFixAt: fix.recordedAt));
+        return;
+      }
+      // Only now, after the server confirmed it.
       _finish(SharingActivity(lastSentAt: fix.recordedAt));
     } on LocationException catch (error) {
       _finish(SharingActivity(lastSentAt: previous, lastFailure: error.failure));

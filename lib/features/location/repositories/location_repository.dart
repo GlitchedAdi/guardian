@@ -10,10 +10,12 @@ import '../models/location_models.dart';
 /// Latest location only; each write overwrites the last. Who may read or
 /// write is decided by the relationship itself, never by fields sent here.
 abstract class LocationRepository {
-  /// The protected person's sharing state; null when sharing is off.
+  /// The protected person's sharing state; null when sharing is off. Its
+  /// location is the server-confirmed one only.
   Stream<ProtectedPersonLocationShare?> watchProtectedPersonShare(String relationshipId);
 
-  /// The guardian's last manually shared location; null when none.
+  /// The guardian's last manually shared location, server-confirmed only;
+  /// null when none.
   Stream<SharedLocation?> watchGuardianLocation(String relationshipId);
 
   /// Protected person turns sharing on (consent, no coordinates yet).
@@ -22,9 +24,10 @@ abstract class LocationRepository {
   /// Protected person turns sharing off; the stored location is deleted.
   Future<void> disableProtectedPersonSharing(String relationshipId);
 
-  /// A new fix from the protected person. Refused (as [LocationException])
-  /// when sharing is off, the relationship isn't accepted, or it's older than
-  /// the stored one.
+  /// A new fix from the protected person; completes once the server has
+  /// confirmed it. Fails as [LocationException] otherwise, e.g. when sharing
+  /// is off, the relationship isn't accepted, or it isn't newer than the
+  /// stored one.
   Future<void> recordProtectedPersonLocation(String relationshipId, DeviceLocation location);
 
   /// The guardian shares one fix with each of [relationshipIds] (their
@@ -60,25 +63,44 @@ class FirestoreLocationRepository implements LocationRepository {
       throw const LocationException(LocationFailure.network);
     } on FirebaseException catch (error) {
       throw LocationException(switch (error.code) {
-        'permission-denied' || 'not-found' => LocationFailure.notPermitted,
+        // The rules don't say which condition failed, so neither do we.
+        'permission-denied' || 'not-found' => LocationFailure.refused,
         'unavailable' || 'deadline-exceeded' => LocationFailure.network,
         _ => LocationFailure.writeFailed,
       });
     }
   }
 
-  @override
-  Stream<ProtectedPersonLocationShare?> watchProtectedPersonShare(String relationshipId) =>
-      _doc(relationshipId, 'protectedPerson').snapshots().map(
-            (DocumentSnapshot<Map<String, dynamic>> s) =>
-                s.exists && s.data() != null ? ProtectedPersonLocationShare.fromMap(s.data()!) : null,
-          );
+  // Firestore applies this device's own writes to its snapshots before the
+  // server confirms them (and rolls them back if refused). A location from
+  // such a snapshot (metadata.hasPendingWrites) isn't stored yet, so the
+  // watchers keep the last confirmed one instead. Metadata changes are
+  // included so the moment of confirmation is seen.
 
   @override
-  Stream<SharedLocation?> watchGuardianLocation(String relationshipId) =>
-      _doc(relationshipId, 'guardian').snapshots().map(
-            (DocumentSnapshot<Map<String, dynamic>> s) => SharedLocation.fromMap(s.data()),
-          );
+  Stream<ProtectedPersonLocationShare?> watchProtectedPersonShare(String relationshipId) {
+    SharedLocation? confirmed;
+    return _doc(relationshipId, 'protectedPerson').snapshots(includeMetadataChanges: true).map(
+      (DocumentSnapshot<Map<String, dynamic>> s) {
+        final Map<String, dynamic>? data = s.exists ? s.data() : null;
+        if (data == null) return confirmed = null;
+        final ProtectedPersonLocationShare share = ProtectedPersonLocationShare.fromMap(data);
+        if (!s.metadata.hasPendingWrites) confirmed = share.latest;
+        return ProtectedPersonLocationShare(enabledAt: share.enabledAt, latest: confirmed);
+      },
+    );
+  }
+
+  @override
+  Stream<SharedLocation?> watchGuardianLocation(String relationshipId) {
+    SharedLocation? confirmed;
+    return _doc(relationshipId, 'guardian').snapshots(includeMetadataChanges: true).map(
+      (DocumentSnapshot<Map<String, dynamic>> s) {
+        if (!s.metadata.hasPendingWrites) confirmed = SharedLocation.fromMap(s.data());
+        return confirmed;
+      },
+    );
+  }
 
   @override
   Future<void> enableProtectedPersonSharing(String relationshipId) => _write(

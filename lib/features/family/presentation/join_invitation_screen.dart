@@ -148,11 +148,18 @@ class _JoinInvitationScreenState extends ConsumerState<JoinInvitationScreen> {
   }
 
   /// Already connected: wherever their accepted relationships lead, resolved
-  /// the same way as at sign-in (never assumed).
+  /// the same way as at sign-in (never assumed). If that can't finish
+  /// promptly, the start screen resolves it, with Try again and Sign out.
   Future<void> _openGuardian() async {
     setState(() => _opening = true);
     ref.invalidate(userExperienceProvider);
-    final UserExperience experience = await ref.read(userExperienceProvider.future);
+    final UserExperience experience;
+    try {
+      experience = await ref.read(userExperienceProvider.future).timeout(routeResolutionSlowAfter);
+    } catch (_) {
+      if (mounted) context.goNamed('splash');
+      return;
+    }
     if (!mounted) return;
     setState(() => _opening = false);
     context.goNamed(AuthRouteTargetX.fromExperience(experience).routeName);

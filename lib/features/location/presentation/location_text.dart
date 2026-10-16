@@ -38,8 +38,8 @@ class LocationText {
         LocationFailure.timeout => 'Getting your location took too long. Try again.',
         LocationFailure.unavailable => 'Your location isn\'t available right now.',
         LocationFailure.network =>
-          'Couldn\'t reach Guardian to send your location. Check your connection.',
-        LocationFailure.notPermitted => 'This connection no longer allows location sharing.',
+          'Couldn\'t confirm your location was sent. Check your connection.',
+        LocationFailure.refused => 'Your location update wasn\'t accepted.',
         LocationFailure.noRecipients => 'Connect a family member before sharing your location.',
         LocationFailure.writeFailed => 'Couldn\'t share your location. Try again.',
       };

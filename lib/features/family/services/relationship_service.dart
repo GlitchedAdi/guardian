@@ -336,11 +336,20 @@ class RelationshipService {
     });
   }
 
+  /// Protected Person exactly when [uid] is the protected person of an
+  /// accepted relationship; otherwise Guardian. A failed read fails, and an
+  /// empty answer served only from the local cache (e.g. offline) proves
+  /// nothing, so it fails as [ExperienceUnresolved] too.
   Future<UserExperience> resolveExperience(String uid) async {
-    final acceptedAsProtected =
-        await getAcceptedRelationshipsAsProtectedPerson(uid);
-    if (acceptedAsProtected.isNotEmpty) {
+    final QuerySnapshot<Map<String, dynamic>> snapshot = await _collection
+        .where('protectedPersonUid', isEqualTo: uid)
+        .where('status', isEqualTo: RelationshipStatus.accepted.value)
+        .get();
+    if (snapshot.docs.isNotEmpty) {
       return UserExperience.protectedPerson;
+    }
+    if (snapshot.metadata.isFromCache) {
+      throw const ExperienceUnresolved('No accepted relationship in the local cache; server not reached.');
     }
     return UserExperience.guardian;
   }

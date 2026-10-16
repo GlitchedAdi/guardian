@@ -17,28 +17,29 @@ final relationshipRepositoryProvider = Provider<RelationshipRepository>((ref) {
   return FirestoreRelationshipRepository(ref.watch(relationshipServiceProvider));
 });
 
+/// How long route resolution may take before the user is told it's slow and
+/// offered Try again / Sign out (it keeps resolving meanwhile).
+const Duration routeResolutionSlowAfter = Duration(seconds: 5);
+
 /// Resolves whether the current user should see the Guardian or Protected Person
 /// product experience, based on their accepted relationships.
+///
+/// Fails (as [ExperienceUnresolved] or the read's error) when that can't be
+/// established; a failure is never turned into Guardian. Callers show an
+/// explicit unresolved state instead (see SplashScreen).
 final userExperienceProvider = FutureProvider<UserExperience>((ref) async {
-  try {
-    final user = await ref.watch(currentAppUserProvider.future);
-    // Diagnostics include the user's uid: debug builds only.
-    if (kDebugMode) {
-      debugPrint('[ROUTING DEBUG] Firebase UID: ${user?.uid}');
-      debugPrint('[ROUTING DEBUG] AuthRole: ${user?.role.name}');
-    }
-    if (user == null) {
-      return UserExperience.guardian;
-    }
-    final experience = await ref.watch(relationshipRepositoryProvider).resolveExperience(user.uid);
-    if (kDebugMode) debugPrint('[ROUTING DEBUG] userExperience: ${experience.name}');
-    return experience;
-  } catch (e) {
-    if (kDebugMode) debugPrint('[ROUTING DEBUG] ERROR in userExperienceProvider: $e');
-    // Catch Firestore permission/index errors or any other unhandled exceptions
-    // to prevent the app from hanging permanently on the splash screen.
-    return UserExperience.guardian;
+  final user = await ref.watch(currentAppUserProvider.future);
+  // Diagnostics include the user's uid: debug builds only.
+  if (kDebugMode) {
+    debugPrint('[ROUTING DEBUG] Firebase UID: ${user?.uid}');
+    debugPrint('[ROUTING DEBUG] AuthRole: ${user?.role.name}');
   }
+  if (user == null) {
+    throw const ExperienceUnresolved('No signed-in profile.');
+  }
+  final experience = await ref.watch(relationshipRepositoryProvider).resolveExperience(user.uid);
+  if (kDebugMode) debugPrint('[ROUTING DEBUG] userExperience: ${experience.name}');
+  return experience;
 });
 
 /// Accepted relationships where the current user is the guardian.
@@ -107,26 +108,23 @@ final pendingInvitationsProvider =
 /// 1. AuthRole resolution via [authRepositoryProvider] (login vs admin vs standard user).
 /// 2. If AuthRole resolves to standard user, [userExperienceProvider] resolves
 ///    the product experience (guardian vs protectedPerson) from relationships.
+///
+/// Either stage failing fails the route: there is no default destination.
 final initialAppRouteProvider = FutureProvider.autoDispose<AuthRouteTarget>((ref) async {
-  try {
-    final AuthRouteTarget initialAuthRoute =
-        await ref.watch(authRepositoryProvider).resolveInitialRoute();
+  final AuthRouteTarget initialAuthRoute =
+      await ref.watch(authRepositoryProvider).resolveInitialRoute();
 
-    if (initialAuthRoute != AuthRouteTarget.user) {
-      if (kDebugMode) {
-        debugPrint('[ROUTING DEBUG] initialAppRoute: ${initialAuthRoute.routeName} (Not a normal user)');
-      }
-      return initialAuthRoute;
-    }
-
-    final UserExperience experience = await ref.watch(userExperienceProvider.future);
-    final finalRoute = AuthRouteTargetX.fromExperience(experience);
+  if (initialAuthRoute != AuthRouteTarget.user) {
     if (kDebugMode) {
-      debugPrint('[ROUTING DEBUG] initialAppRoute: ${finalRoute.routeName} (Experience: ${experience.name})');
+      debugPrint('[ROUTING DEBUG] initialAppRoute: ${initialAuthRoute.routeName} (Not a normal user)');
     }
-    return finalRoute;
-  } catch (e) {
-    if (kDebugMode) debugPrint('[ROUTING DEBUG] ERROR in initialAppRouteProvider: $e');
-    return AuthRouteTarget.user;
+    return initialAuthRoute;
   }
+
+  final UserExperience experience = await ref.watch(userExperienceProvider.future);
+  final finalRoute = AuthRouteTargetX.fromExperience(experience);
+  if (kDebugMode) {
+    debugPrint('[ROUTING DEBUG] initialAppRoute: ${finalRoute.routeName} (Experience: ${experience.name})');
+  }
+  return finalRoute;
 });
