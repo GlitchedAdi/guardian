@@ -367,8 +367,17 @@ describe('relationships: create', () => {
     await assertFails(setDoc(rel(anon(), 'new1'), invitation('new1')));
   });
 
-  it('admin (retained): can create any relationship, including accepted', async () => {
-    await assertSucceeds(setDoc(rel(db(ADMIN), 'new1'), relationship('new1', 'accepted')));
+  it('admin (Phase 14A): cannot create relationships for others, accepted or pending', async () => {
+    await assertFails(setDoc(rel(db(ADMIN), 'new1'), relationship('new1', 'accepted')));
+    await assertFails(setDoc(rel(db(ADMIN), 'new1'), invitation('new1')));
+    await assertFails(setDoc(rel(db(ADMIN), 'new1'), relationship('new1', 'accepted', {
+      guardianUid: ADMIN, initiatedBy: ADMIN,
+    })));
+  });
+
+  it('admin (Phase 14A): can still invite as an ordinary guardian', async () => {
+    await assertSucceeds(setDoc(rel(db(ADMIN), 'new1'),
+      invitation('new1', { guardianUid: ADMIN, initiatedBy: ADMIN })));
   });
 });
 
@@ -484,31 +493,23 @@ describe('relationships: immutable identity and consent fields', () => {
     await assertFails(updateDoc(rel(db(BOB), 'pending1'), { ...accept, protectedPersonDisplayName: 'Bob' }));
   });
 
-  it('admin (retained): can update any field', async () => {
-    await assertSucceeds(updateDoc(rel(db(ADMIN), 'accepted1'), { role: 'parent', status: 'pending' }));
+  it('admin (Phase 14A): cannot update any field', async () => {
+    await assertFails(updateDoc(rel(db(ADMIN), 'accepted1'), { role: 'parent', status: 'pending' }));
+    await assertFails(updateDoc(rel(db(ADMIN), 'accepted1'), { role: 'parent' }));
+    await assertFails(updateDoc(rel(db(ADMIN), 'accepted1'), { updatedAt: serverTimestamp() }));
   });
 });
 
-describe('relationships: delete (unchanged: guardian or admin)', () => {
-  it('the guardian can delete', async () => {
-    await assertSucceeds(deleteDoc(rel(db(ALICE), 'accepted1')));
-  });
-
-  it('the protected person cannot delete (they can remove via status)', async () => {
-    await assertFails(deleteDoc(rel(db(BOB), 'accepted1')));
-  });
-
-  it('an unrelated user cannot delete', async () => {
-    await assertFails(deleteDoc(rel(db(EVE), 'accepted1')));
-  });
-
-  it('signed-out callers cannot delete', async () => {
-    await assertFails(deleteDoc(rel(anon(), 'accepted1')));
-  });
-
-  it('admin (retained): can delete', async () => {
-    await assertSucceeds(deleteDoc(rel(db(ADMIN), 'accepted1')));
-  });
+describe('relationships: delete (Phase 14A: never by clients)', () => {
+  for (const id of ['pending1', 'accepted1', 'rejected1', 'cancelled1', 'removed1']) {
+    it(`nobody can delete a ${id.replace('1', '')} relationship`, async () => {
+      await assertFails(deleteDoc(rel(db(ALICE), id)));
+      await assertFails(deleteDoc(rel(db(BOB), id)));
+      await assertFails(deleteDoc(rel(db(EVE), id)));
+      await assertFails(deleteDoc(rel(db(ADMIN), id)));
+      await assertFails(deleteDoc(rel(anon(), id)));
+    });
+  }
 });
 
 describe('admin status cannot be faked', () => {
@@ -687,9 +688,11 @@ describe('identity: participant-owned updates', () => {
       { status: 'removed', updatedAt: serverTimestamp() }));
   });
 
-  it('admin (retained): can update identity fields', async () => {
-    await assertSucceeds(updateDoc(rel(db(ADMIN), 'accepted1'),
+  it('admin (Phase 14A): cannot update identity fields', async () => {
+    await assertFails(updateDoc(rel(db(ADMIN), 'accepted1'),
       { guardianDisplayName: 'Alice', protectedPersonDisplayName: 'Bob' }));
+    await assertFails(updateDoc(rel(db(ADMIN), 'accepted1'),
+      { guardianDisplayName: 'Mallory', updatedAt: serverTimestamp() }));
   });
 });
 
@@ -1122,6 +1125,18 @@ const STORED = () => ({
   recordedAt: Timestamp.fromMillis(Date.now() - 5 * MIN), updatedAt: Timestamp.now(),
 });
 
+/**
+ * Closing an accepted relationship (Phase 14A): one batch that sets
+ * status 'removed' and deletes both location documents (deleting a missing
+ * document is fine).
+ */
+function closeRelationship(firestore, relId, { status = 'removed', extra = {}, parties = ['protectedPerson', 'guardian'] } = {}) {
+  const batch = writeBatch(firestore);
+  batch.update(rel_(firestore, relId), { status, updatedAt: serverTimestamp(), ...extra });
+  for (const party of parties) batch.delete(loc(firestore, relId, party));
+  return batch.commit();
+}
+
 describe('location: seeded families', () => {
   // A second, unrelated family: EVE guards CAROL.
   beforeEach(async () => {
@@ -1226,7 +1241,8 @@ describe('location: seeded families', () => {
     it('stops working the moment the relationship is removed', async () => {
       await setDoc(loc(db(BOB), 'accepted1', 'protectedPerson'), consent());
       await updateDoc(loc(db(BOB), 'accepted1', 'protectedPerson'), fix());
-      await updateDoc(rel_(db(ALICE), 'accepted1'), { status: 'removed', updatedAt: serverTimestamp() });
+      await assertSucceeds(closeRelationship(db(ALICE), 'accepted1'));
+      await assertFails(setDoc(loc(db(BOB), 'accepted1', 'protectedPerson'), consent()));
       await assertFails(updateDoc(loc(db(BOB), 'accepted1', 'protectedPerson'),
         fix({ recordedAt: Timestamp.now() })));
       await assertFails(getDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
@@ -1371,5 +1387,216 @@ describe('location: seeded families', () => {
       await assertFails(deleteDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
       await assertFails(deleteDoc(loc(db(BOB), 'accepted1', 'guardian')));
     });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 14A: relationship and location hardening. Location access follows the
+// relationship, so a relationship must not be rewritten, reopened, deleted or
+// recreated over stored location, and closing must remove location atomically.
+
+/** A document as stored, read with rules off. */
+async function stored(ref) {
+  let snapshot;
+  await env.withSecurityRulesDisabled(async (context) => {
+    snapshot = await getDoc(doc(context.firestore(), ref.path));
+  });
+  return snapshot;
+}
+
+/** Both location documents on [relId], as an accepted family would have. */
+async function seedSharing(relId) {
+  await seedLocation(relId, 'protectedPerson', { enabledAt: Timestamp.now(), ...STORED() });
+  await seedLocation(relId, 'guardian', STORED());
+}
+
+describe('hardening: administrators cannot alter relationships', () => {
+  beforeEach(async () => { await seedSharing('accepted1'); });
+
+  it('cannot change participants, so cannot redirect location access', async () => {
+    const admin = db(ADMIN);
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { guardianUid: EVE }));
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { protectedPersonUid: EVE }));
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { guardianUid: ADMIN, initiatedBy: ADMIN }));
+    await assertFails(setDoc(rel_(admin, 'accepted1'), relationship('accepted1', 'accepted', { guardianUid: EVE })));
+    assert.equal((await stored(rel_(admin, 'accepted1'))).data().guardianUid, ALICE);
+    await assertFails(getDoc(loc(db(EVE), 'accepted1', 'protectedPerson')));
+    await assertFails(getDoc(loc(admin, 'accepted1', 'protectedPerson')));
+    await assertSucceeds(getDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
+  });
+
+  it('cannot reopen or re-accept a closed relationship, even with location left behind', async () => {
+    await seedSharing('removed1');
+    const admin = db(ADMIN);
+    const reaccept = { status: 'accepted', acceptedAt: serverTimestamp(), updatedAt: serverTimestamp() };
+    for (const id of ['removed1', 'rejected1', 'cancelled1']) {
+      await assertFails(updateDoc(rel_(admin, id), { status: 'accepted' }), id);
+      await assertFails(updateDoc(rel_(admin, id), reaccept), id);
+      await assertFails(updateDoc(rel_(admin, id), { status: 'pending', updatedAt: serverTimestamp() }), id);
+    }
+    assert.equal((await stored(rel_(admin, 'removed1'))).data().status, 'removed');
+    await assertFails(getDoc(loc(db(ALICE), 'removed1', 'protectedPerson')));
+  });
+
+  it('cannot close, re-time or delete a relationship, or touch its location', async () => {
+    const admin = db(ADMIN);
+    await assertFails(closeRelationship(admin, 'accepted1'));
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { status: 'removed', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { createdAt: FUTURE }));
+    await assertFails(updateDoc(rel_(admin, 'accepted1'), { acceptedAt: null }));
+    await assertFails(deleteDoc(rel_(admin, 'accepted1')));
+    await assertFails(deleteDoc(loc(admin, 'accepted1', 'protectedPerson')));
+    assert.equal((await stored(rel_(admin, 'accepted1'))).data().status, 'accepted');
+  });
+});
+
+describe('hardening: participants cannot change who a relationship is between', () => {
+  const now = serverTimestamp;
+
+  it('not through an identity update', async () => {
+    await assertFails(updateDoc(rel_(db(ALICE), 'accepted1'),
+      { guardianDisplayName: 'Alice', protectedPersonUid: EVE, updatedAt: now() }));
+    await assertFails(updateDoc(rel_(db(ALICE), 'accepted1'),
+      { guardianDisplayName: 'Alice', initiatedBy: BOB, updatedAt: now() }));
+    await assertFails(updateDoc(rel_(db(BOB), 'accepted1'),
+      { protectedPersonDisplayName: 'Bob', guardianUid: EVE, updatedAt: now() }));
+  });
+
+  it('not by claiming a relationship that is already bound', async () => {
+    await assertFails(updateDoc(rel_(db(EVE), 'pending1'), { protectedPersonUid: EVE, updatedAt: now() }));
+    await assertFails(updateDoc(rel_(db(BOB), 'accepted1'), { protectedPersonUid: BOB, updatedAt: now() }));
+  });
+
+  it('not while closing', async () => {
+    await seedSharing('accepted1');
+    for (const extra of [{ guardianUid: EVE }, { protectedPersonUid: EVE }, { initiatedBy: BOB }, { role: 'friend' }]) {
+      await assertFails(closeRelationship(db(ALICE), 'accepted1', { extra }), JSON.stringify(extra));
+      await assertFails(closeRelationship(db(BOB), 'accepted1', { extra }), JSON.stringify(extra));
+    }
+    assert.equal((await stored(rel_(db(ALICE), 'accepted1'))).data().status, 'accepted');
+  });
+
+  it('not by overwriting an existing relationship as a new invitation', async () => {
+    for (const id of ['accepted1', 'removed1', 'rejected1']) {
+      await assertFails(setDoc(rel_(db(ALICE), id), invitation(id, { protectedPersonUid: EVE })), id);
+    }
+  });
+});
+
+describe('hardening: closing removes location atomically', () => {
+  beforeEach(async () => { await seedSharing('accepted1'); });
+
+  for (const [who, uid] of [['guardian', ALICE], ['protected person', BOB]]) {
+    it(`the ${who} closes and removes both locations in one batch`, async () => {
+      await assertSucceeds(closeRelationship(db(uid), 'accepted1'));
+      assert.equal((await stored(rel_(db(uid), 'accepted1'))).data().status, 'removed');
+      assert.equal((await stored(loc(db(uid), 'accepted1', 'protectedPerson'))).exists(), false);
+      assert.equal((await stored(loc(db(uid), 'accepted1', 'guardian'))).exists(), false);
+    });
+  }
+
+  it('closing while any location remains is refused, and nothing changes', async () => {
+    await assertFails(updateDoc(rel_(db(ALICE), 'accepted1'), { status: 'removed', updatedAt: serverTimestamp() }));
+    await assertFails(closeRelationship(db(ALICE), 'accepted1', { parties: ['guardian'] }));
+    await assertFails(closeRelationship(db(BOB), 'accepted1', { parties: ['protectedPerson'] }));
+    assert.equal((await stored(rel_(db(ALICE), 'accepted1'))).data().status, 'accepted');
+    await assertSucceeds(getDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
+    await assertSucceeds(getDoc(loc(db(BOB), 'accepted1', 'guardian')));
+  });
+
+  it('with no location stored, closing needs no cleanup', async () => {
+    await assertSucceeds(updateDoc(rel_(db(BOB), 'withIdentity'), { status: 'removed', updatedAt: serverTimestamp() }));
+  });
+
+  it('cleanup of the other side only rides along with a real closure', async () => {
+    const alice = db(ALICE);
+    const identity = writeBatch(alice);
+    identity.update(rel_(alice, 'accepted1'), { guardianDisplayName: 'Alice', updatedAt: serverTimestamp() });
+    identity.delete(loc(alice, 'accepted1', 'protectedPerson'));
+    await assertFails(identity.commit());
+    // accepted -> cancelled is not a valid transition.
+    await assertFails(closeRelationship(alice, 'accepted1', { status: 'cancelled' }));
+    await assertSucceeds(getDoc(loc(alice, 'accepted1', 'protectedPerson')));
+  });
+
+  it('outsiders and admins cannot close and clean up', async () => {
+    await assertFails(closeRelationship(db(EVE), 'accepted1'));
+    await assertFails(closeRelationship(db(ADMIN), 'accepted1'));
+    await assertFails(closeRelationship(anon(), 'accepted1'));
+    assert.equal((await stored(loc(db(ALICE), 'accepted1', 'protectedPerson'))).exists(), true);
+  });
+
+  it('after closing, nothing can be shared or read again', async () => {
+    await closeRelationship(db(BOB), 'accepted1');
+    await assertFails(setDoc(loc(db(BOB), 'accepted1', 'protectedPerson'), consent()));
+    await assertFails(setDoc(loc(db(ALICE), 'accepted1', 'guardian'), fix()));
+    await assertFails(getDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
+    await assertFails(getDoc(loc(db(BOB), 'accepted1', 'guardian')));
+  });
+
+  it('a full code-invitation lifecycle still works, and reconnecting starts without old consent', async () => {
+    const H3 = sha256('LIFECYCLE-CODE-1');
+    const H4 = sha256('LIFECYCLE-CODE-2');
+    const accept = { status: 'accepted', acceptedAt: serverTimestamp(), updatedAt: serverTimestamp() };
+    await assertSucceeds(createInvite(db(ALICE), 'life1', H3));
+    await assertSucceeds(redeem(db(BOB), BOB, 'life1', H3));
+    await assertSucceeds(updateDoc(rel_(db(BOB), 'life1'), accept));
+    await assertSucceeds(setDoc(loc(db(BOB), 'life1', 'protectedPerson'), consent()));
+    await assertSucceeds(updateDoc(loc(db(BOB), 'life1', 'protectedPerson'), fix()));
+    await assertSucceeds(setDoc(loc(db(ALICE), 'life1', 'guardian'), fix()));
+    await assertSucceeds(getDoc(loc(db(ALICE), 'life1', 'protectedPerson')));
+
+    await assertSucceeds(closeRelationship(db(BOB), 'life1'));
+
+    // The pair lock can be taken over once the first relationship is closed.
+    await assertSucceeds(createInvite(db(ALICE), 'life2', H4));
+    await assertSucceeds(redeem(db(BOB), BOB, 'life2', H4));
+    await assertSucceeds(updateDoc(rel_(db(BOB), 'life2'), accept));
+    const fresh = await getDoc(loc(db(ALICE), 'life2', 'protectedPerson'));
+    assert.equal(fresh.exists(), false, 'consent must be given again');
+  });
+
+  it('decline and cancel are unchanged', async () => {
+    await assertSucceeds(updateDoc(rel_(db(BOB), 'pending1'), { status: 'rejected', updatedAt: serverTimestamp() }));
+    await assertSucceeds(setDoc(rel_(db(ALICE), 'new1'), invitation('new1')));
+    await assertSucceeds(updateDoc(rel_(db(ALICE), 'new1'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+  });
+});
+
+describe('hardening: orphaned location documents', () => {
+  // Location left under an id whose relationship no longer exists (only
+  // possible through a deletion outside the client).
+  beforeEach(async () => { await seedSharing('ghost'); });
+
+  it('nobody can read or write them', async () => {
+    for (const uid of [ALICE, BOB, EVE, ADMIN]) {
+      await assertFails(getDoc(loc(db(uid), 'ghost', 'protectedPerson')), uid);
+      await assertFails(getDoc(loc(db(uid), 'ghost', 'guardian')), uid);
+    }
+    await assertFails(updateDoc(loc(db(BOB), 'ghost', 'protectedPerson'), fix()));
+    await assertFails(setDoc(loc(db(ALICE), 'ghost', 'guardian'), fix()));
+  });
+
+  it('a relationship cannot be recreated over them, bound or by code', async () => {
+    await assertFails(setDoc(rel_(db(ALICE), 'ghost'), invitation('ghost')));
+    await assertFails(setDoc(rel_(db(ALICE), 'ghost'), invitation('ghost', { protectedPersonUid: EVE })));
+    await assertFails(setDoc(rel_(db(EVE), 'ghost'), invitation('ghost', { guardianUid: EVE, initiatedBy: EVE })));
+    await assertFails(createInvite(db(ALICE), 'ghost', sha256('GHOST-CODE')));
+    await assertFails(setDoc(rel_(db(ADMIN), 'ghost'), relationship('ghost', 'accepted')));
+    // A fresh id is unaffected.
+    await assertSucceeds(setDoc(rel_(db(ALICE), 'fresh'), invitation('fresh')));
+  });
+
+  it('a single leftover document is enough to refuse', async () => {
+    await seedLocation('ghost2', 'guardian', STORED());
+    await assertFails(setDoc(rel_(db(ALICE), 'ghost2'), invitation('ghost2')));
+    await seedLocation('ghost3', 'protectedPerson', { enabledAt: Timestamp.now() });
+    await assertFails(setDoc(rel_(db(ALICE), 'ghost3'), invitation('ghost3')));
+  });
+
+  it('clients cannot remove them (Admin SDK only)', async () => {
+    await assertFails(deleteDoc(loc(db(ALICE), 'ghost', 'protectedPerson')));
+    await assertFails(deleteDoc(loc(db(BOB), 'ghost', 'protectedPerson')));
+    await assertFails(deleteDoc(loc(db(ADMIN), 'ghost', 'guardian')));
   });
 });

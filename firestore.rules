@@ -31,9 +31,16 @@ rules_version = '2';
 //   two participants of an ACCEPTED relationship can read it; only the side
 //   named by the document id can write it. Latest location only (overwritten,
 //   no history). Admin status, profiles, invitations and codes grant nothing.
-// * Admins (seeded outside the client) keep the explicit capabilities they
-//   had before: read/list profiles, and create, update and delete
-//   relationships.
+// * Relationship hardening (Phase 14A). Location access follows the
+//   relationship, so nothing may rewrite one: participants, initiator,
+//   creation time and role are fixed for everyone, closed states are final,
+//   and clients never delete relationships (an id is never reused and no
+//   location is ever stranded). Closing an accepted relationship must remove
+//   both location documents in the same batch, and a relationship can't be
+//   created over location documents already stored under its id.
+// * Admins (seeded outside the client) can read/list profiles. Through the
+//   client they have no relationship powers beyond an ordinary user's;
+//   operators repair data with the Admin SDK, which these rules don't govern.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -70,6 +77,10 @@ service cloud.firestore {
 
     function invitationPath(id) {
       return /databases/$(database)/documents/invitations/$(id);
+    }
+
+    function locationPath(relationshipId, party) {
+      return /databases/$(database)/documents/guardian_relationships/$(relationshipId)/locations/$(party);
     }
 
     function pairPath(guardianUid, protectedPersonUid) {
@@ -204,13 +215,28 @@ service cloud.firestore {
                == relationshipId;
       }
 
+      // Location documents stored under this relationship, before / after
+      // the write.
+      function hasLocations() {
+        return exists(locationPath(relationshipId, 'protectedPerson'))
+          || exists(locationPath(relationshipId, 'guardian'));
+      }
+
+      function hasLocationsAfter() {
+        return existsAfter(locationPath(relationshipId, 'protectedPerson'))
+          || existsAfter(locationPath(relationshipId, 'guardian'));
+      }
+
       // Consent model. Only status (plus acceptedAt on acceptance) and
       // updatedAt may change; identity, initiator, creation time and role
       // are untouched.
       //   pending  -> accepted   protected person only; acceptedAt = server time
       //   pending  -> rejected   protected person only
       //   pending  -> cancelled  guardian only
-      //   accepted -> removed    either participant
+      //   accepted -> removed    either participant, in one batch that also
+      //                          deletes both location documents
+      // (Only an accepted relationship can hold location, so the other
+      // closures have nothing to clean up.)
       function isValidTransition() {
         let before = resource.data.status;
         let after = request.resource.data.status;
@@ -226,7 +252,8 @@ service cloud.firestore {
               && changed.hasOnly(['status', 'updatedAt']))
             || (before == 'accepted' && after == 'removed'
               && (isGuardian() || isProtectedPerson())
-              && changed.hasOnly(['status', 'updatedAt']))
+              && changed.hasOnly(['status', 'updatedAt'])
+              && !hasLocationsAfter())
           );
       }
 
@@ -258,13 +285,15 @@ service cloud.firestore {
         && (resource.data.guardianUid == request.auth.uid
             || resource.data.protectedPersonUid == request.auth.uid);
 
-      allow create: if signedIn() && (isAdmin() || isValidInvitation());
+      // Never over location left at this id (e.g. by a deletion outside the
+      // client), so stored data can't be reattached to new participants.
+      allow create: if signedIn() && isValidInvitation() && !hasLocations();
 
       allow update: if signedIn()
-        && (isAdmin() || isValidTransition() || isValidIdentityUpdate() || isValidClaim());
+        && (isValidTransition() || isValidIdentityUpdate() || isValidClaim());
 
-      // Unchanged from before: the guardian or an admin.
-      allow delete: if signedIn() && (isGuardian() || isAdmin());
+      // Closing is a status change; the record stays (see header).
+      allow delete: if false;
     }
 
     // ── Location (Phase 13) ──────────────────────────────────────────────────
@@ -275,6 +304,10 @@ service cloud.firestore {
     //     removes the stored location. Updates can't recreate it.
     //   party 'guardian': the guardian's location, shared only when they
     //     choose ("Share my location").
+    // Removing an accepted relationship deletes both documents atomically
+    // (enforced by the relationship rule). Documents whose relationship no
+    // longer exists are unreachable by every client; only the Admin SDK can
+    // remove them.
     // Fields: latitude, longitude, accuracy (optional), recordedAt (when the
     // device obtained the fix), updatedAt (server time), and enabledAt
     // (server time consent was given; protectedPerson only).
@@ -344,10 +377,16 @@ service cloud.firestore {
         && isValidFix(request.resource.data)
         && isNewerFix();
 
+      // Not accepted once this write's batch completes: either already
+      // closed, or being closed by the same batch (see accepted -> removed).
+      function isClosedAfter() {
+        return getAfter(relationshipPath(relationshipId)).data.status != 'accepted';
+      }
+
       // The owner can always remove their own location (stopping sharing).
-      // Once a relationship is no longer accepted, either participant can
-      // clean up what is left.
-      allow delete: if signedIn() && (isOwner() || (isParticipant() && !isAccepted()));
+      // Either participant (judged before the write) can remove the rest once
+      // the relationship is closed, including in the batch that closes it.
+      allow delete: if signedIn() && (isOwner() || (isParticipant() && isClosedAfter()));
     }
 
     // ── Invitations (Phase 12) ───────────────────────────────────────────────

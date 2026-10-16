@@ -44,3 +44,14 @@ the rules correctly refuse.
   `guardian_pairs/{guardian}_{protected}` lock; expiry is 7 days from server
   time; replay, partial batches, forged fields and reopening are refused;
   accept/decline/cancel keep the Phase 10 consent model.
+- Location (Phase 13): `guardian_relationships/{id}/locations/{protectedPerson|guardian}`
+  is readable only by the participants of an accepted relationship; the
+  protected person's document exists only with their consent; fixes must be
+  valid and strictly newer.
+- Relationship hardening (Phase 14A): admins have no relationship powers
+  through the client (no create for others, update or delete); no client
+  deletes relationships; participants, initiator, creation time and role
+  can't change, and closed states are final. Removing an accepted
+  relationship must delete both location documents in the same batch
+  (`getAfter`), and a relationship can't be created over location documents
+  left at its id (orphans are unreachable; only the Admin SDK removes them).
