@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+/// Spacing scale: 4 · 8 · 12 · 16 · 24 · 32 · 48.
+/// [lg] (20) is kept for card padding only; don't use it for new layout gaps.
 class AppSpacing {
   const AppSpacing._();
 
@@ -10,6 +12,7 @@ class AppSpacing {
   static const double lg = 20;
   static const double xl = 24;
   static const double xxl = 32;
+  static const double xxxl = 48;
 }
 
 extension SpacingNumX on num {

@@ -51,9 +51,10 @@ class FirebaseAuthRepository implements AuthRepository {
       throw const AuthFailure('User profile not found.');
     }
 
-    await userService.upsertUser(
-      user: profile.copyWith(isOnline: true),
-    );
+    // Only isOnline changes on sign-in. Rewriting the whole profile would
+    // also write role, uid and createdAt, which the security rules make
+    // immutable (and would fail for older profiles missing those fields).
+    await userService.updateOnlineStatus(uid: currentUser.uid, isOnline: true);
   }
 
   @override

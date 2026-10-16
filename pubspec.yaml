@@ -44,6 +44,11 @@ dependencies:
   flutter_animate: ^4.5.2
   intl: ^0.20.3
   uuid: ^4.6.0
+  # SHA-256 of family invitation codes (already resolved transitively).
+  crypto: ^3.0.7
+  # Device location for family location sharing (Phase 13): when-in-use
+  # permission and single fixes only; no background location.
+  geolocator: ^14.1.1
 
 dev_dependencies:
   flutter_test:
@@ -83,6 +88,33 @@ flutter:
     - assets/images/
     - assets/icons/outline/
     - assets/icons/filled/
+
+  # Atkinson Hyperlegible Next is the Guardian typeface: upstream static TTFs
+  # (googlefonts/atkinson-hyperlegible-next, OFL 1.1, see OFL.txt). Static
+  # files only; Flutter does not map FontWeight onto a variable font's axis.
+  # Roboto stays bundled as the fallback for glyphs Atkinson lacks (some Latin
+  # Extended-A, Vietnamese), so fallback text matches on Android and Windows.
+  # Roboto was copied from the Flutter SDK's material_fonts (Apache 2.0, see
+  # assets/fonts/roboto/LICENSE.txt).
+  fonts:
+    - family: Atkinson Hyperlegible Next
+      fonts:
+        - asset: assets/fonts/atkinson_hyperlegible_next/AtkinsonHyperlegibleNext-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/atkinson_hyperlegible_next/AtkinsonHyperlegibleNext-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/atkinson_hyperlegible_next/AtkinsonHyperlegibleNext-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/atkinson_hyperlegible_next/AtkinsonHyperlegibleNext-Bold.ttf
+          weight: 700
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/roboto/roboto-regular.ttf
+          weight: 400
+        - asset: assets/fonts/roboto/roboto-medium.ttf
+          weight: 500
+        - asset: assets/fonts/roboto/roboto-bold.ttf
+          weight: 700
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

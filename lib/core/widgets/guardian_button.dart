@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import 'focus_ring.dart';
 
-enum GuardianButtonVariant { filled, tonal, outlined, text }
+/// [emergency] is reserved for emergency actions (e.g. Send alert).
+enum GuardianButtonVariant { filled, tonal, outlined, text, emergency }
 
 class GuardianButton extends StatelessWidget {
   const GuardianButton({
@@ -44,13 +46,35 @@ class GuardianButton extends StatelessWidget {
         onPressed: enabled ? onPressed : null,
         child: child,
       ),
+      GuardianButtonVariant.emergency => FilledButton(
+        onPressed: enabled ? onPressed : null,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 56),
+          backgroundColor: AppColors.emergency,
+          foregroundColor: AppColors.onEmergency,
+          // Disabled keeps its emergency identity but reads clearly inactive.
+          disabledBackgroundColor: AppColors.emergency.withValues(alpha: 0.28),
+          disabledForegroundColor: AppColors.onEmergency.withValues(alpha: 0.62),
+          textStyle: context.textTheme.labelLarge?.copyWith(fontSize: 16),
+        ),
+        child: child,
+      ),
+    };
+
+    // Filled surfaces get the offset focus ring; text and outlined variants
+    // get their focus border from the theme.
+    final Widget focusable = switch (variant) {
+      GuardianButtonVariant.filled ||
+      GuardianButtonVariant.tonal ||
+      GuardianButtonVariant.emergency => FocusRing(child: button),
+      GuardianButtonVariant.outlined || GuardianButtonVariant.text => button,
     };
 
     if (expanded) {
-      return SizedBox(width: double.infinity, child: button);
+      return SizedBox(width: double.infinity, child: focusable);
     }
 
-    return button;
+    return focusable;
   }
 }
 
@@ -83,7 +107,8 @@ class _ButtonContent extends StatelessWidget {
           icon!,
           AppSpacing.xs.hSpace,
         ],
-        Text(label),
+        // Wraps at large text instead of overflowing the button.
+        Flexible(child: Text(label, textAlign: TextAlign.center)),
       ],
     );
   }

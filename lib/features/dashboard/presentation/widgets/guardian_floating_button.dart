@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -42,17 +40,31 @@ class _GuardianFloatingButtonState extends State<GuardianFloatingButton>
   static const double _discSize = 70.0;
   static const double _shieldSize = 34.0;
 
+  static const Duration _pressIn = Duration(milliseconds: 140);
+  static const Duration _pressOut = Duration(milliseconds: 260);
+  static const Duration _glowChange = Duration(milliseconds: 300);
+
   @override
   void initState() {
     super.initState();
     _pressController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 140),
-      reverseDuration: const Duration(milliseconds: 260),
+      duration: _pressIn,
+      reverseDuration: _pressOut,
     );
     _scaleAnim = Tween<double>(begin: 1.0, end: 0.91).animate(
       CurvedAnimation(parent: _pressController, curve: Curves.easeInOut),
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Reduced motion: press feedback and the glow change are instant. The
+    // gestures themselves are unchanged.
+    _pressController
+      ..duration = AppMotion.of(context, _pressIn)
+      ..reverseDuration = AppMotion.of(context, _pressOut);
   }
 
   @override
@@ -112,57 +124,24 @@ class _GuardianFloatingButtonState extends State<GuardianFloatingButton>
           child: Stack(
             alignment: Alignment.center,
             children: [
-              // Outer ambient glow ring
+              // Night Watch disc: a solid near-black surface lifted by the
+              // floating-layer shadow, with Guardian light as a thin blue
+              // ring that brightens while the Halo is held open. No glass
+              // blur, gradient or glow.
               AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeOut,
-                width: _isLongPressing ? _buttonSize + 18 : _buttonSize + 8,
-                height: _isLongPressing ? _buttonSize + 18 : _buttonSize + 8,
+                duration: AppMotion.of(context, _glowChange),
+                width: _discSize,
+                height: _discSize,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: colors.primary.withValues(
-                        alpha: _isLongPressing ? 0.42 : 0.24,
-                      ),
-                      blurRadius: _isLongPressing ? 36 : 22,
-                      spreadRadius: _isLongPressing ? 6 : 3,
+                  color: AppColors.surfaceContainerHigh,
+                  border: Border.all(
+                    color: colors.primary.withValues(
+                      alpha: _isLongPressing ? 0.55 : 0.32,
                     ),
-                    BoxShadow(
-                      color: colors.primary.withValues(
-                        alpha: _isLongPressing ? 0.15 : 0.08,
-                      ),
-                      blurRadius: 55,
-                      spreadRadius: 10,
-                    ),
-                  ],
-                ),
-              ),
-
-              // Glassmorphism disc
-              ClipOval(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    width: _discSize,
-                    height: _discSize,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RadialGradient(
-                        colors: [
-                          AppColors.surfaceContainerHigh.withValues(alpha: 0.95),
-                          AppColors.surface.withValues(alpha: 0.82),
-                        ],
-                      ),
-                      border: Border.all(
-                        color: colors.primary.withValues(
-                          alpha: _isLongPressing ? 0.55 : 0.32,
-                        ),
-                        width: 1.6,
-                      ),
-                    ),
+                    width: 1.6,
                   ),
+                  boxShadow: AppShadows.elevated,
                 ),
               ),
 
@@ -171,6 +150,7 @@ class _GuardianFloatingButtonState extends State<GuardianFloatingButton>
                 outlineAsset: widget.outlineAsset,
                 filledAsset: widget.filledAsset,
                 isSelected: true,
+                color: AppColors.textPrimary,
                 size: _shieldSize,
                 showGlow: false,
               ),

@@ -7,13 +7,15 @@ import '../../../../core/theme/theme.dart';
 import '../../../auth/providers/auth_providers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GuardianHeader — Locked design for Guardian Home Screen.
-// Top Left: Shield logo + "Guardian" + Current Date + Greeting.
-// Top Right: Protected Status Chip.
-// No settings button, no placeholder icon, no emojis, minimal spacing.
+// GuardianHeader — Top of the Guardian and Protected Person home screens.
+// One quiet brand line (shield + "Guardian" + date), then the greeting.
+// No status here: a status shown without real data would be a false signal.
 // ─────────────────────────────────────────────────────────────────────────────
 class GuardianHeader extends ConsumerWidget {
-  const GuardianHeader({super.key});
+  const GuardianHeader({super.key, this.trailing});
+
+  /// Optional action aligned to the top right (e.g. a Settings button).
+  final Widget? trailing;
 
   String _greeting() {
     final hour = DateTime.now().hour;
@@ -48,117 +50,75 @@ class GuardianHeader extends ConsumerWidget {
       'Nov',
       'Dec'
     ];
-    return '${weekdays[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
+    // Non-breaking space: month and day stay together when the line wraps.
+    return '${weekdays[now.weekday - 1]}, ${months[now.month - 1]} ${now.day}';
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final textTheme = context.textTheme;
-    final colors = context.colors;
     final displayName = ref.watch(currentUserDisplayNameProvider);
+    final TextStyle? brandStyle = textTheme.labelMedium?.copyWith(
+      color: AppColors.textSecondary,
+      letterSpacing: 0.3,
+    );
+    // Height of one line of the brand text, so the shield sits on the first
+    // line when the text wraps at large sizes.
+    final double brandLine = MediaQuery.textScalerOf(context)
+            .scale(brandStyle?.fontSize ?? 12) *
+        (brandStyle?.height ?? 1.35);
 
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Guardian Brand Row: Shield asset + Guardian + Date
+              // Brand line: shield + Guardian + date
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const GuardianIcon(
-                    outlineAsset: GuardianIcons.home,
-                    filledAsset: GuardianIcons.homeFilled,
-                    isSelected: false,
-                    size: 18,
+                  SizedBox(
+                    height: brandLine < 16 ? 16 : brandLine,
+                    child: const Center(
+                      child: ExcludeSemantics(
+                        child: GuardianIcon(
+                          outlineAsset: GuardianIcons.home,
+                          filledAsset: GuardianIcons.homeFilled,
+                          isSelected: false,
+                          color: AppColors.textPrimary,
+                          size: 16,
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  Text(
-                    'Guardian',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: AppColors.outline,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Container(
-                    width: 3,
-                    height: 3,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.outline.withValues(alpha: 0.5),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Text(
-                    _formattedDate(),
-                    style: textTheme.labelSmall?.copyWith(
-                      color: AppColors.outline.withValues(alpha: 0.7),
+                  Flexible(
+                    child: Text(
+                      'Guardian · ${_formattedDate()}',
+                      style: brandStyle,
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
-              Text(
-                displayName == null
-                    ? _greeting()
-                    : '${_greeting()}, $displayName',
-                style: textTheme.headlineSmall?.copyWith(
-                  color: colors.onSurface,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.5,
+              Semantics(
+                header: true,
+                child: Text(
+                  displayName == null
+                      ? _greeting()
+                      : '${_greeting()}, $displayName',
+                  style: textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.5,
+                  ),
                 ),
               ),
             ],
           ),
         ),
-
-        // Protected status chip
-        Container(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm + 2,
-            vertical: AppSpacing.xxs + 2,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: AppBorderRadius.pill,
-            color: const Color(0xFF4ADE80).withValues(alpha: 0.10),
-            border: Border.all(
-              color: const Color(0xFF4ADE80).withValues(alpha: 0.30),
-              width: 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 6,
-                height: 6,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Color(0xFF4ADE80),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Color(0xFF4ADE80),
-                      blurRadius: 4,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'Protected',
-                style: textTheme.labelSmall?.copyWith(
-                  color: const Color(0xFF4ADE80),
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3,
-                ),
-              ),
-            ],
-          ),
-        ),
+        ?trailing,
       ],
     );
   }

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
+import '../../../core/theme/theme.dart';
+import '../../../core/widgets/focus_ring.dart';
 import '../../../features/dashboard/presentation/widgets/_settings_bottom_sheet.dart';
 import 'pages/activity_page.dart';
 import 'pages/home_page.dart';
@@ -14,6 +17,12 @@ import 'widgets/guardian_halo.dart';
 // DashboardScreen — Guardian Sprint 2.
 // Hosts the pages, the docked Floating Guardian Button, and the Guardian Halo
 // overlay. Streams drag gestures from the button to the Halo.
+//
+// Every Halo destination is reachable three ways, all through the same
+// selection path (_onHaloItemSelected):
+// • touch: long-press the button and drag (unchanged); tap returns Home
+// • keyboard: Tab to the button, Enter/Space opens the Halo, arrows choose
+// • screen readers: one named action per destination on the button
 // ─────────────────────────────────────────────────────────────────────────────
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -28,6 +37,13 @@ class _DashboardScreenState extends State<DashboardScreen>
   int _activeDisplayIndex = 0; // Currently visible page (changes during hover)
 
   bool _haloOpen = false;
+
+  /// The Halo was opened from the keyboard, so focus returns to the button
+  /// when it closes.
+  bool _haloFromKeyboard = false;
+  final FocusNode _fabFocusNode = FocusNode(debugLabel: 'Guardian navigation');
+
+  static const Duration _pageFadeDuration = Duration(milliseconds: 280);
 
   late final StreamController<HaloDragEvent> _dragController;
 
@@ -60,7 +76,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       _pages.length,
       (_) => AnimationController(
         vsync: this,
-        duration: const Duration(milliseconds: 280),
+        duration: _pageFadeDuration,
       ),
     );
     _fadeAnimations = _fadeControllers
@@ -70,7 +86,18 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Reduced motion: page changes are instant.
+    final Duration fade = AppMotion.of(context, _pageFadeDuration);
+    for (final AnimationController c in _fadeControllers) {
+      c.duration = fade;
+    }
+  }
+
+  @override
   void dispose() {
+    _fabFocusNode.dispose();
     _dragController.close();
     for (final c in _fadeControllers) {
       c.dispose();
@@ -122,8 +149,27 @@ class _DashboardScreenState extends State<DashboardScreen>
     }
   }
 
+  /// After a keyboard-opened Halo closes, keyboard focus goes back to the
+  /// button it was opened from.
+  void _restoreFocusAfterKeyboardHalo() {
+    if (!_haloFromKeyboard) return;
+    _haloFromKeyboard = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fabFocusNode.requestFocus();
+    });
+  }
+
+  void _openHaloFromKeyboard() {
+    if (_haloOpen) return;
+    setState(() {
+      _haloOpen = true;
+      _haloFromKeyboard = true;
+    });
+  }
+
   void _onHaloItemSelected(HaloItem item) {
     setState(() => _haloOpen = false);
+    _restoreFocusAfterKeyboardHalo();
 
     final idx = _haloToPage[item];
     if (idx != null && idx == -1) {
@@ -141,6 +187,7 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   void _onHaloDismissed() {
     setState(() => _haloOpen = false);
+    _restoreFocusAfterKeyboardHalo();
     // Revert back to committed page since selection was cancelled
     _crossfadeTo(_pageIndex, instant: true);
   }
@@ -150,6 +197,19 @@ class _DashboardScreenState extends State<DashboardScreen>
     _pageIndex = 0;
     _crossfadeTo(0);
   }
+
+  /// One screen-reader action per destination, in Halo order. Each runs the
+  /// same selection path as choosing it in the Halo.
+  Map<CustomSemanticsAction, VoidCallback> get _destinationActions => {
+        for (final HaloItemData d in HaloItemData.all)
+          CustomSemanticsAction(
+            label: d.item == HaloItem.settings
+                ? 'Open ${d.label}'
+                : 'Go to ${d.label}',
+          ): () {
+            if (!_haloOpen) _onHaloItemSelected(d.item);
+          },
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -183,6 +243,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                 onPreviewChanged: _onHaloPreviewChanged,
                 onItemSelected: _onHaloItemSelected,
                 onDismissed: _onHaloDismissed,
+                keyboardControlled: _haloFromKeyboard,
               ),
             ),
 
@@ -201,16 +262,50 @@ class _DashboardScreenState extends State<DashboardScreen>
                   // Hide button visual when Halo is open, but keep its
                   // gesture target alive to continue driving the stream!
                   opacity: _haloOpen ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 250),
-                  child: GuardianFloatingButton(
-                    // Icon tracks the active destination (source of truth: _pageIndex)
-                    // instead of a fixed Home shield.
-                    outlineAsset: _currentHaloData.outlineAsset,
-                    filledAsset: _currentHaloData.filledAsset,
+                  duration: AppMotion.of(
+                    context,
+                    const Duration(milliseconds: 250),
+                  ),
+                  // One named button for screen readers: its value is the
+                  // current destination, a tap returns Home (as on touch),
+                  // and each destination is a named action. The gesture
+                  // detector's own unnamed actions and the glyph's image
+                  // node are excluded so nothing is announced twice.
+                  child: Semantics(
+                    button: true,
+                    label: 'Guardian navigation',
+                    value: _currentHaloData.label,
+                    onTapHint: 'go to Home',
                     onTap: _navigateHome,
-                    onLongPressStart: _onHaloStart,
-                    onLongPressMoveUpdate: _onHaloMoveUpdate,
-                    onLongPressEnd: _onHaloEnd,
+                    customSemanticsActions: _destinationActions,
+                    child: ExcludeSemantics(
+                      // Keyboard: Tab reaches the button (visible offset
+                      // ring); Enter or Space opens the Halo.
+                      child: FocusRing(
+                        borderRadius: BorderRadius.circular(46),
+                        child: FocusableActionDetector(
+                          focusNode: _fabFocusNode,
+                          actions: <Type, Action<Intent>>{
+                            ActivateIntent: CallbackAction<ActivateIntent>(
+                              onInvoke: (_) {
+                                _openHaloFromKeyboard();
+                                return null;
+                              },
+                            ),
+                          },
+                          child: GuardianFloatingButton(
+                            // Icon tracks the active destination (source of truth: _pageIndex)
+                            // instead of a fixed Home shield.
+                            outlineAsset: _currentHaloData.outlineAsset,
+                            filledAsset: _currentHaloData.filledAsset,
+                            onTap: _navigateHome,
+                            onLongPressStart: _onHaloStart,
+                            onLongPressMoveUpdate: _onHaloMoveUpdate,
+                            onLongPressEnd: _onHaloEnd,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),

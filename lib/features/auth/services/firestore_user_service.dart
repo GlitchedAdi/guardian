@@ -28,6 +28,23 @@ class FirestoreUserService {
     }
   }
 
+  Future<AppUser?> fetchUserByEmail(String email) async {
+    try {
+      final QuerySnapshot<Map<String, dynamic>> snapshot = await _usersCollection
+          .where('email', isEqualTo: email.trim())
+          .limit(1)
+          .get();
+
+      if (snapshot.docs.isEmpty) {
+        return null;
+      }
+
+      return AppUser.fromMap(snapshot.docs.first.data());
+    } on FirebaseException catch (error) {
+      throw AuthFailure.fromFirebaseException(error);
+    }
+  }
+
   Future<void> upsertUser({required AppUser user}) async {
     try {
       await _usersCollection.doc(user.uid).set(user.toMap(), SetOptions(merge: true));
