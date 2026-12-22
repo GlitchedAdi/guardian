@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocationUsageDescription</key>
+	<string>Guardian shares your location with your family only when you choose to: about every 15 minutes while Guardian is open if you turn on location sharing, or once when you tap Share my location.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Guardian shares your location with your family only when you choose to: about every 15 minutes while Guardian is open if you turn on location sharing, or once when you tap Share my location.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>

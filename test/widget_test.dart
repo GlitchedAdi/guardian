@@ -52,6 +52,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(TextField), findsNWidgets(2));
-    expect(find.text('Continue as User'), findsOneWidget);
+    expect(find.text('Login'), findsOneWidget);
   });
 }

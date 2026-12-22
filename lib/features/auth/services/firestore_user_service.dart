@@ -28,6 +28,23 @@ class FirestoreUserService {
     }
   }
 
+  Future<AppUser?> fetchUserByEmail(String email) async {
+    try {
+      final QuerySnapshot<Map<String, dynamic>> snapshot = await _usersCollection
+          .where('email', isEqualTo: email.trim())
+          .limit(1)
+          .get();
+
+      if (snapshot.docs.isEmpty) {
+        return null;
+      }
+
+      return AppUser.fromMap(snapshot.docs.first.data());
+    } on FirebaseException catch (error) {
+      throw AuthFailure.fromFirebaseException(error);
+    }
+  }
+
   Future<void> upsertUser({required AppUser user}) async {
     try {
       await _usersCollection.doc(user.uid).set(user.toMap(), SetOptions(merge: true));
@@ -42,6 +59,27 @@ class FirestoreUserService {
   }) async {
     try {
       await _usersCollection.doc(uid).update(<String, dynamic>{'isOnline': isOnline});
+    } on FirebaseException catch (error) {
+      throw AuthFailure.fromFirebaseException(error);
+    }
+  }
+
+  Future<void> updateName({required String uid, required String name}) async {
+    try {
+      await _usersCollection.doc(uid).update(<String, dynamic>{'name': name});
+    } on FirebaseException catch (error) {
+      throw AuthFailure.fromFirebaseException(error);
+    }
+  }
+
+  /// Up to [limit] profiles. The rules allow this for administrators only.
+  Future<List<AppUser>> listUsers({required int limit}) async {
+    try {
+      final QuerySnapshot<Map<String, dynamic>> snapshot = await _usersCollection.limit(limit).get();
+      return <AppUser>[
+        for (final QueryDocumentSnapshot<Map<String, dynamic>> d in snapshot.docs)
+          AppUser.fromMap(<String, dynamic>{...d.data(), 'uid': d.id}),
+      ];
     } on FirebaseException catch (error) {
       throw AuthFailure.fromFirebaseException(error);
     }

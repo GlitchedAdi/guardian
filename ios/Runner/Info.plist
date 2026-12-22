@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Guardian uses the camera only when you choose to: to scan a family member's code, or to take a photo for your guardian. You see a photo before it's sent.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Guardian only sends photos you take with the camera. It doesn't read your photo library.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Guardian shares your location with your family only when you choose to: about every 15 minutes while Guardian is open if you turn on location sharing, or once when you tap Share my location.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

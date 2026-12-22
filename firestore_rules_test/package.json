@@ -1,0 +1,13 @@
+{
+  "name": "guardian-firestore-rules-test",
+  "private": true,
+  "description": "Dev-only Firestore security rules tests for Guardian. Runs against the local Firestore emulator; never touches a real project.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=2"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0"
+  }
+}

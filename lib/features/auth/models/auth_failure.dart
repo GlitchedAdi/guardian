@@ -6,6 +6,15 @@ class AuthFailure implements Exception {
   final String message;
   final String? code;
 
+  /// Fallback for failures Firebase does not describe.
+  static const String genericMessage = 'Authentication failed. Please try again.';
+
+  /// The message for a failed request kept in AuthController's AsyncValue
+  /// state. The services already map Firebase errors to [AuthFailure];
+  /// anything else gets [genericMessage].
+  static String messageOf(Object error) =>
+      error is AuthFailure ? error.message : genericMessage;
+
   @override
   String toString() => 'AuthFailure($code): $message';
 
@@ -20,7 +29,7 @@ class AuthFailure implements Exception {
       'too-many-requests' => const AuthFailure('Too many attempts. Please try again later.', code: 'too-many-requests'),
       'network-request-failed' => const AuthFailure('Network error. Check your connection and retry.', code: 'network-request-failed'),
       'requires-recent-login' => const AuthFailure('Please sign in again to continue.', code: 'requires-recent-login'),
-      _ => AuthFailure(error.message ?? 'Authentication failed. Please try again.', code: error.code),
+      _ => AuthFailure(error.message ?? genericMessage, code: error.code),
     };
   }
 

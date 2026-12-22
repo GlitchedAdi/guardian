@@ -16,20 +16,55 @@ class AppTheme {
       displayColor: colorScheme.onSurface,
     );
 
+    final OutlineInputBorder inputBorder = OutlineInputBorder(
+      borderRadius: AppBorderRadius.control,
+      borderSide: BorderSide(color: AppColors.borderDefault),
+    );
+
+    // Keyboard focus on transparent buttons (text, outlined, icon): a 2px
+    // Guardian-blue border. Filled buttons use the offset FocusRing widget
+    // instead (see GuardianButton), because a blue edge on a blue fill would
+    // be invisible. Buttons don't take focus on tap, so touch never shows it.
+    const BorderSide focusSide = BorderSide(
+      color: AppColors.focus,
+      width: AppColors.focusRingWidth,
+    );
+    BorderSide? focusedOr(Set<WidgetState> states, BorderSide? otherwise) =>
+        states.contains(WidgetState.focused) ? focusSide : otherwise;
+
+    // Same size as body text; a 14 label looked like a caption.
+    final TextStyle? buttonText = textTheme.labelLarge?.copyWith(fontSize: 16);
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: colorScheme,
+      fontFamily: AppTypography.fontFamily,
+      fontFamilyFallback: AppTypography.fontFamilyFallback,
       scaffoldBackgroundColor: AppColors.background,
+      disabledColor: AppColors.muted,
+      focusColor: AppColors.focus.withValues(alpha: 0.12),
       textTheme: textTheme,
+      // A press tints the whole control at once. A spreading ripple (or the
+      // default glitter) is decoration on something people use all day.
+      splashFactory: NoSplash.splashFactory,
+      dialogTheme: const DialogThemeData(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: AppBorderRadius.sheet),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          side: WidgetStateProperty.resolveWith(
+            (states) => focusedOr(states, null),
+          ),
+        ),
+      ),
       cardTheme: CardThemeData(
-        color: AppColors.surface,
+        // One clear surface step, no outline: borders are for inputs and focus.
+        color: AppColors.surfaceContainer,
         elevation: 0,
         margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: AppBorderRadius.large,
-          side: BorderSide(color: AppColors.outline.withValues(alpha: 0.35)),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: AppBorderRadius.card),
         shadowColor: Colors.transparent,
       ),
       appBarTheme: AppBarTheme(
@@ -40,42 +75,57 @@ class AppTheme {
         titleTextStyle: textTheme.titleLarge,
       ),
       dividerTheme: DividerThemeData(
-        color: AppColors.outline.withValues(alpha: 0.30),
+        color: AppColors.borderSubtle,
         thickness: 1,
+        space: 1,
+      ),
+      iconTheme: const IconThemeData(color: AppColors.textSecondary, size: 20),
+      listTileTheme: const ListTileThemeData(
+        iconColor: AppColors.textSecondary,
+        minVerticalPadding: 12,
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
           shape: const WidgetStatePropertyAll<OutlinedBorder>(
-            RoundedRectangleBorder(borderRadius: AppBorderRadius.medium),
+            RoundedRectangleBorder(borderRadius: AppBorderRadius.control),
           ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
-          side: WidgetStatePropertyAll<BorderSide>(
-            BorderSide(color: AppColors.outline.withValues(alpha: 0.55)),
+          side: WidgetStateProperty.resolveWith(
+            (states) => focusedOr(
+              states,
+              BorderSide(color: AppColors.borderDefault),
+            ),
           ),
           shape: const WidgetStatePropertyAll<OutlinedBorder>(
-            RoundedRectangleBorder(borderRadius: AppBorderRadius.medium),
+            RoundedRectangleBorder(borderRadius: AppBorderRadius.control),
           ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           ),
           shape: const WidgetStatePropertyAll<OutlinedBorder>(
-            RoundedRectangleBorder(borderRadius: AppBorderRadius.medium),
+            RoundedRectangleBorder(borderRadius: AppBorderRadius.control),
+          ),
+          side: WidgetStateProperty.resolveWith(
+            (states) => focusedOr(states, null),
           ),
         ),
       ),
@@ -83,30 +133,37 @@ class AppTheme {
         filled: true,
         fillColor: AppColors.surfaceContainer,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        border: OutlineInputBorder(
-          borderRadius: AppBorderRadius.medium,
-          borderSide: BorderSide(color: AppColors.outline.withValues(alpha: 0.30)),
+        border: inputBorder,
+        enabledBorder: inputBorder,
+        disabledBorder: inputBorder.copyWith(
+          borderSide: BorderSide(color: AppColors.borderSubtle),
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: AppBorderRadius.medium,
-          borderSide: BorderSide(color: AppColors.outline.withValues(alpha: 0.30)),
+        focusedBorder: inputBorder.copyWith(borderSide: focusSide),
+        errorBorder: inputBorder.copyWith(
+          borderSide: const BorderSide(color: AppColors.error, width: 1.5),
         ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: AppBorderRadius.medium,
-          borderSide: BorderSide(color: AppColors.primary, width: 1.4),
+        focusedErrorBorder: inputBorder.copyWith(
+          borderSide: const BorderSide(
+            color: AppColors.error,
+            width: AppColors.focusRingWidth,
+          ),
         ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: AppBorderRadius.medium,
-          borderSide: BorderSide(color: AppColors.error, width: 1.2),
-        ),
+        hintStyle: textTheme.bodyLarge?.copyWith(color: AppColors.textSecondary),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.surface,
+        backgroundColor: AppColors.surfaceContainerHigh,
         contentTextStyle: textTheme.bodyMedium,
-        shape: const RoundedRectangleBorder(borderRadius: AppBorderRadius.large),
+        shape: const RoundedRectangleBorder(borderRadius: AppBorderRadius.control),
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(strokeWidth: 2.6),
+      tooltipTheme: TooltipThemeData(
+        decoration: const BoxDecoration(
+          color: AppColors.surfaceContainerHigh,
+          borderRadius: AppBorderRadius.control,
+        ),
+        textStyle: textTheme.bodySmall,
+      ),
       shadowColor: AppShadows.base.first.color,
     );
   }

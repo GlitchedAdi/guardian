@@ -8,7 +8,9 @@ import '../../models/auth_credentials.dart';
 import '../../models/auth_failure.dart';
 import '../../models/auth_route_target.dart';
 import '../../providers/auth_providers.dart';
+import '../../../family/providers/family_providers.dart';
 import 'login_button.dart';
+import 'password_visibility_button.dart';
 
 class LoginForm extends ConsumerStatefulWidget {
   const LoginForm({super.key});
@@ -46,21 +48,11 @@ class _LoginFormState extends ConsumerState<LoginForm> {
   Widget build(BuildContext context) {
     final bool isLoading = ref.watch(authControllerProvider).isLoading;
 
+    // Fields, then Login, then password recovery, then the way to register.
+    // The page title and intro come from AuthPage (see LoginScreen).
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          'Sign in',
-          style: context.textTheme.headlineSmall,
-        ),
-        AppSpacing.xs.vSpace,
-        Text(
-          'Access Guardian with your email and password.',
-          style: context.textTheme.bodyMedium?.copyWith(
-            color: context.colors.onSurface.withValues(alpha: 0.72),
-          ),
-        ),
-        AppSpacing.xl.vSpace,
         GuardianTextField(
           controller: _emailController,
           focusNode: _emailFocusNode,
@@ -80,82 +72,85 @@ class _LoginFormState extends ConsumerState<LoginForm> {
           textInputAction: TextInputAction.done,
           obscureText: _passwordObscured,
           prefixIcon: const Icon(Icons.lock_rounded),
-          suffixIcon: IconButton(
-            tooltip: _passwordObscured ? 'Show password' : 'Hide password',
+          suffixIcon: PasswordVisibilityButton(
+            obscured: _passwordObscured,
             onPressed: () {
               setState(() {
                 _passwordObscured = !_passwordObscured;
               });
             },
-            icon: Icon(
-              _passwordObscured
-                  ? Icons.visibility_rounded
-                  : Icons.visibility_off_rounded,
-            ),
           ),
           onSubmitted: (_) => FocusScope.of(context).unfocus(),
         ),
-        AppSpacing.lg.vSpace,
+        AppSpacing.xl.vSpace,
         LoginButton(
           label: 'Login',
-          icon: const Icon(Icons.login_rounded, size: 18),
           isLoading: isLoading,
           onPressed: isLoading
               ? null
               : () async {
                   FocusScope.of(context).unfocus();
-                  try {
-                    await ref.read(authControllerProvider.notifier).signIn(
-                          AuthCredentials(
-                            email: _emailController.text,
-                            password: _passwordController.text,
-                          ),
-                        );
+                  // A new attempt replaces any message from the last one.
+                  ScaffoldMessenger.of(context).clearSnackBars();
 
-                    final routeTarget = await ref
-                        .read(authRepositoryProvider)
-                        .resolveRouteForCurrentUser();
-                    if (!context.mounted) {
-                      return;
-                    }
-
-                    context.goNamed(routeTarget.routeName);
-                  } on AuthFailure catch (error) {
-                    if (!context.mounted) {
-                      return;
-                    }
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(error.message)),
-                    );
+                  // signIn is guarded and never throws; its outcome is the
+                  // controller's AsyncValue state.
+                  await ref.read(authControllerProvider.notifier).signIn(
+                        AuthCredentials(
+                          email: _emailController.text,
+                          password: _passwordController.text,
+                        ),
+                      );
+                  if (!context.mounted) {
+                    return;
                   }
+
+                  final AsyncValue<void> result = ref.read(authControllerProvider);
+                  if (result.hasError) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(AuthFailure.messageOf(result.error!))),
+                    );
+                    return;
+                  }
+
+                  // Where to go is resolved, never assumed. If that can't
+                  // finish promptly, the start screen shows it (with Try
+                  // again and Sign out) rather than guessing a home.
+                  final ProviderSubscription<Future<AuthRouteTarget>> route =
+                      ref.listenManual(initialAppRouteProvider.future, (_, _) {});
+                  final AuthRouteTarget routeTarget;
+                  try {
+                    routeTarget = await route.read().timeout(routeResolutionSlowAfter);
+                  } catch (_) {
+                    if (context.mounted) context.goNamed('splash');
+                    return;
+                  } finally {
+                    route.close();
+                  }
+                  if (!context.mounted) {
+                    return;
+                  }
+
+                  context.goNamed(routeTarget.routeName);
                 },
         ),
-        AppSpacing.sm.vSpace,
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          runSpacing: AppSpacing.sm,
-          children: <Widget>[
-            TextButton(
-              onPressed: isLoading
-                  ? null
-                  : () => context.goNamed('register'),
-              child: const Text('Create account'),
-            ),
-            TextButton(
-              onPressed: isLoading
-                  ? null
-                  : () => context.goNamed('forgot-password'),
-              child: const Text('Forgot password?'),
-            ),
-          ],
-        ),
-        SizedBox(
-          width: double.infinity,
+        AppSpacing.xs.vSpace,
+        Center(
           child: TextButton(
-            onPressed: isLoading ? null : () => context.goNamed('user'),
-            child: const Text('Continue as User'),
+            style: TextButton.styleFrom(visualDensity: VisualDensity.standard),
+            onPressed: isLoading
+                ? null
+                : () => context.goNamed('forgot-password'),
+            child: const Text('Forgot password?'),
           ),
+        ),
+        AppSpacing.xl.vSpace,
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(visualDensity: VisualDensity.standard),
+          onPressed: isLoading
+              ? null
+              : () => context.goNamed('register'),
+          child: const Text('Create account', textAlign: TextAlign.center),
         ),
       ],
     );

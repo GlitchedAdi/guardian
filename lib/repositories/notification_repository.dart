@@ -1,0 +1,3 @@
+class NotificationRepository {
+  const NotificationRepository();
+}

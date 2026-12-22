@@ -51,9 +51,10 @@ class FirebaseAuthRepository implements AuthRepository {
       throw const AuthFailure('User profile not found.');
     }
 
-    await userService.upsertUser(
-      user: profile.copyWith(isOnline: true),
-    );
+    // Only isOnline changes on sign-in. Rewriting the whole profile would
+    // also write role, uid and createdAt, which the security rules make
+    // immutable (and would fail for older profiles missing those fields).
+    await userService.updateOnlineStatus(uid: currentUser.uid, isOnline: true);
   }
 
   @override
@@ -84,12 +85,23 @@ class FirebaseAuthRepository implements AuthRepository {
     return authService.sendPasswordResetEmail(email);
   }
 
+  /// How long sign-out waits to mark the profile offline. Offline, a
+  /// Firestore write doesn't complete until it reaches the server, and
+  /// signing out must never wait on it.
+  static const Duration presenceTimeout = Duration(seconds: 3);
+
   @override
   Future<void> logout() async {
     final User? currentUser = authService.currentUser;
 
     if (currentUser != null) {
-      await userService.updateOnlineStatus(uid: currentUser.uid, isOnline: false);
+      try {
+        await userService
+            .updateOnlineStatus(uid: currentUser.uid, isOnline: false)
+            .timeout(presenceTimeout);
+      } catch (_) {
+        // Best effort: presence never blocks signing out.
+      }
     }
 
     await authService.signOut();

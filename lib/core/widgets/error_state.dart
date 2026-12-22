@@ -3,56 +3,69 @@ import 'package:flutter/material.dart';
 import '../theme/theme.dart';
 import 'guardian_button.dart';
 
+/// Inline error shown where the content would have been.
 class ErrorState extends StatelessWidget {
   const ErrorState({
     super.key,
     required this.title,
     this.message,
-    this.actionLabel,
+    this.actionLabel = 'Try again',
     this.onRetry,
   });
 
   final String title;
   final String? message;
-  final String? actionLabel;
+  final String actionLabel;
   final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: AppSpacing.xl.allInsets,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(
-            Icons.error_outline_rounded,
-            size: 42,
-            color: context.colors.error,
-          ),
-          AppSpacing.md.vSpace,
-          Text(
-            title,
-            style: context.textTheme.titleMedium,
-            textAlign: TextAlign.center,
-          ),
-          if (message != null) ...<Widget>[
-            AppSpacing.xs.vSpace,
-            Text(
-              message!,
-              style: context.textTheme.bodyMedium?.copyWith(
-                color: context.colors.onSurface.withValues(alpha: 0.78),
+    final textTheme = context.textTheme;
+
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: AppSpacing.md.allInsets,
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainer,
+          borderRadius: AppBorderRadius.card,
+          border: Border.all(color: AppColors.error.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const ExcludeSemantics(
+                  child: Icon(
+                    Icons.error_outline_rounded,
+                    size: 20,
+                    color: AppColors.error,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(child: Text(title, style: textTheme.titleSmall)),
+              ],
+            ),
+            if (message != null) ...<Widget>[
+              AppSpacing.xs.vSpace,
+              Text(
+                message!,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: AppColors.textSecondary,
+                ),
               ),
-              textAlign: TextAlign.center,
-            ),
+            ],
+            if (onRetry != null) ...<Widget>[
+              AppSpacing.md.vSpace,
+              GuardianButton(
+                label: actionLabel,
+                onPressed: onRetry,
+                variant: GuardianButtonVariant.tonal,
+              ),
+            ],
           ],
-          if (actionLabel != null && onRetry != null) ...<Widget>[
-            AppSpacing.lg.vSpace,
-            GuardianButton(
-              label: actionLabel!,
-              onPressed: onRetry,
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }

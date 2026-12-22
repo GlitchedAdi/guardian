@@ -1,0 +1,3 @@
+class ChatRepository {
+  const ChatRepository();
+}

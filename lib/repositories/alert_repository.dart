@@ -1,0 +1,3 @@
+class AlertRepository {
+  const AlertRepository();
+}

@@ -1,0 +1,721 @@
+rules_version = '2';
+
+// Guardian Firestore security rules.
+//
+// Principles:
+// * A signed-in user reads and writes only their own profile. Profiles are not
+//   a directory: other users cannot read or list them. (Client-side field
+//   filtering is not a security boundary.)
+// * Roles are provisioned outside the client (console / Admin SDK). A client
+//   can only ever create an ordinary 'user' profile and can never change any
+//   role afterwards, so isAdmin() cannot be self-granted.
+// * Relationship identity and consent fields are immutable for participants.
+//   Status changes follow the consent model below, and every relationship
+//   timestamp a participant writes must be the server's request time.
+// * Family identity is shared through the relationship document, never by
+//   reading another user's profile. Each participant maintains only their own
+//   projection: the guardian guardianDisplayName and guardianEmail, the
+//   protected person protectedPersonDisplayName.
+// * Invitations by code (Phase 12). A guardian creates a pending relationship
+//   with no protected person yet, together with invitations/{sha256(code)}.
+//   The code itself is never stored; the invitation can only be fetched by
+//   its exact id (never listed), so only a holder of the code can reach it.
+//   Trust model: whoever redeems the code first becomes the protected
+//   participant of the still-pending relationship (a "claim"), single-use,
+//   within 7 days of server creation. Consent is unchanged: only that bound
+//   person can then accept or decline, and the guardian can cancel.
+//   guardian_pairs/{guardianUid}_{protectedPersonUid} prevents a second live
+//   relationship for the same pair.
+// * Location (Phase 13) lives under the relationship it is shared through:
+//   guardian_relationships/{id}/locations/{protectedPerson|guardian}. Only the
+//   two participants of an ACCEPTED relationship can read it; only the side
+//   named by the document id can write it. Latest location only (overwritten,
+//   no history). Admin status, profiles, invitations and codes grant nothing.
+// * Relationship hardening (Phase 14A). Location access follows the
+//   relationship, so nothing may rewrite one: participants, initiator,
+//   creation time and role are fixed for everyone, closed states are final,
+//   and clients never delete relationships (an id is never reused and no
+//   location is ever stranded). Closing an accepted relationship must remove
+//   both location documents in the same batch, and a relationship can't be
+//   created over location documents already stored under its id.
+// * Family features (Phase 15) live under the relationship too, and are
+//   readable only by its two participants while it is ACCEPTED:
+//     messages/{id}            append-only text, stamped with server time
+//     reads/{uid}              each participant's own "read up to" marker
+//     alerts/{id}              append-only; only the recipient acknowledges
+//     battery/protectedPerson  opt-in, same consent model as location
+//     photos/request, latest   the guardian asks; only the protected person
+//                              can answer, and only the latest photo is kept
+//   Closing removes battery and photos with the locations. Messages, alerts
+//   and read markers stay stored but no client can read them any more.
+// * Admins (seeded outside the client) can read/list profiles. Through the
+//   client they have no relationship powers beyond an ordinary user's;
+//   operators repair data with the Admin SDK, which these rules don't govern.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // The signed-in account's own email (case-insensitive).
+    function isOwnAccountEmail(email) {
+      return email is string
+        && request.auth.token.email is string
+        && email.lower() == request.auth.token.email.lower();
+    }
+
+    // A non-empty display name of reasonable length.
+    function isDisplayName(name) {
+      return name is string && name.size() > 0 && name.size() <= 200;
+    }
+
+    // An invitation id: a SHA-256 hex digest of the invitation code.
+    function isInvitationId(id) {
+      return id is string && id.matches('^[0-9a-f]{64}$');
+    }
+
+    function relationshipPath(id) {
+      return /databases/$(database)/documents/guardian_relationships/$(id);
+    }
+
+    function invitationPath(id) {
+      return /databases/$(database)/documents/invitations/$(id);
+    }
+
+    function locationPath(relationshipId, party) {
+      return /databases/$(database)/documents/guardian_relationships/$(relationshipId)/locations/$(party);
+    }
+
+    function relatedPath(relationshipId, collection, id) {
+      return /databases/$(database)/documents/guardian_relationships/$(relationshipId)/$(collection)/$(id);
+    }
+
+    // ── Family features: who may act (Phase 15) ─────────────────────────────
+    // Each reads the relationship document (cached within one request).
+    function connection(relationshipId) {
+      return get(relationshipPath(relationshipId)).data;
+    }
+
+    function inAcceptedConnection(relationshipId) {
+      return signedIn()
+        && connection(relationshipId).status == 'accepted'
+        && request.auth.uid in [connection(relationshipId).guardianUid,
+                                connection(relationshipId).protectedPersonUid];
+    }
+
+    function isAcceptedGuardian(relationshipId) {
+      return inAcceptedConnection(relationshipId)
+        && request.auth.uid == connection(relationshipId).guardianUid;
+    }
+
+    function isAcceptedProtectedPerson(relationshipId) {
+      return inAcceptedConnection(relationshipId)
+        && request.auth.uid == connection(relationshipId).protectedPersonUid;
+    }
+
+    // A participant deleting shared data in the batch that closes the
+    // connection (or after it closed).
+    function isClosingParticipant(relationshipId) {
+      return signedIn()
+        && request.auth.uid in [connection(relationshipId).guardianUid,
+                                connection(relationshipId).protectedPersonUid]
+        && getAfter(relationshipPath(relationshipId)).data.status != 'accepted';
+    }
+
+    // Text with something other than whitespace in it.
+    function isText(value, max) {
+      return value is string && value.size() <= max && value.trim().size() > 0;
+    }
+
+    // The device clock may run slightly ahead; older than a day is refused.
+    function isRecentReading(time) {
+      return time is timestamp
+        && time <= request.time + duration.value(5, 'm')
+        && time > request.time - duration.value(1, 'd');
+    }
+
+    function pairPath(guardianUid, protectedPersonUid) {
+      return /databases/$(database)/documents/guardian_pairs/$(guardianUid + '_' + protectedPersonUid);
+    }
+
+    // How long a code can be redeemed, from the server's createdAt.
+    function invitationOpen(createdAt) {
+      return request.time < createdAt + duration.value(7, 'd');
+    }
+
+    function isClosedStatus(status) {
+      return status in ['rejected', 'cancelled', 'removed'];
+    }
+
+    // ── Profiles ───────────────────────────────────────────────────────────
+    match /users/{userId} {
+      function isSelf() {
+        return signedIn() && request.auth.uid == userId;
+      }
+
+      // The profile's email must be the signed-in account's own email
+      // (case-insensitive), so it cannot be set to someone else's address.
+      function ownEmail(email) {
+        return isOwnAccountEmail(email);
+      }
+
+      allow get: if isSelf() || isAdmin();
+      allow list: if isAdmin();
+
+      // Registration: an ordinary profile only, with the fields AppUser has.
+      allow create: if isSelf()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'name', 'email', 'role', 'createdAt', 'isOnline'])
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'user'
+        && request.resource.data.name is string
+        && ownEmail(request.resource.data.email)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.isOnline is bool;
+
+      // Owner updates: name, email (own account email only) and isOnline.
+      // uid, role and createdAt are immutable. Only changed fields are
+      // type-checked, so older profiles with missing fields still update.
+      function isValidOwnUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let data = request.resource.data;
+        return changed.hasOnly(['name', 'email', 'isOnline'])
+          && (!('name' in changed) || data.name is string)
+          && (!('isOnline' in changed) || data.isOnline is bool)
+          && (!('email' in changed) || ownEmail(data.email));
+      }
+
+      allow update: if isSelf() && isValidOwnUpdate();
+
+      allow delete: if false;
+    }
+
+    // ── Guardian relationships ─────────────────────────────────────────────
+    match /guardian_relationships/{relationshipId} {
+      function isGuardian() {
+        return request.auth.uid == resource.data.guardianUid;
+      }
+
+      function isProtectedPerson() {
+        return request.auth.uid == resource.data.protectedPersonUid;
+      }
+
+      // An ordinary client creates an invitation as the guardian: pending,
+      // initiated by the creator, stamped with server time, not accepted. It
+      // may carry the guardian's own identity, never the protected person's.
+      // Either the protected person is already known (bound), or it is a
+      // code invitation: unbound, created in the same batch as its
+      // invitations/{invitationId} document.
+      function isValidInvitation() {
+        let data = request.resource.data;
+        return data.keys().hasOnly([
+                 'id', 'guardianUid', 'protectedPersonUid', 'status', 'role',
+                 'initiatedBy', 'createdAt', 'acceptedAt', 'updatedAt',
+                 'guardianDisplayName', 'guardianEmail',
+                 'protectedPersonDisplayName', 'invitationId'])
+          && data.keys().hasAll([
+                 'guardianUid', 'protectedPersonUid', 'status', 'role',
+                 'initiatedBy', 'createdAt', 'updatedAt'])
+          && data.guardianUid == request.auth.uid
+          && data.initiatedBy == request.auth.uid
+          && data.protectedPersonUid is string
+          && (isBoundInvitation(data) || isCodeInvitation(data))
+          && data.status == 'pending'
+          && data.role in ['spouse', 'child', 'parent', 'sibling', 'friend', 'other']
+          && data.createdAt == request.time
+          && data.updatedAt == request.time
+          && (!('acceptedAt' in data) || data.acceptedAt == null)
+          && (!('id' in data) || data.id == relationshipId)
+          && (!('guardianDisplayName' in data) || isDisplayName(data.guardianDisplayName))
+          && (!('guardianEmail' in data) || isOwnAccountEmail(data.guardianEmail))
+          && (!('protectedPersonDisplayName' in data)
+              || data.protectedPersonDisplayName == null);
+      }
+
+      function isBoundInvitation(data) {
+        return data.protectedPersonUid.size() > 0
+          && data.protectedPersonUid != request.auth.uid
+          && !('invitationId' in data);
+      }
+
+      function isCodeInvitation(data) {
+        return data.protectedPersonUid == ''
+          && isInvitationId(data.invitationId)
+          && existsAfter(invitationPath(data.invitationId))
+          && getAfter(invitationPath(data.invitationId)).data.relationshipId == relationshipId;
+      }
+
+      // Redeeming a code: the first signed-in holder of the code (not the
+      // guardian) binds themselves as the protected person of a pending,
+      // unbound, unexpired code invitation. Nothing else changes. The same
+      // batch must claim the invitation for them (single use) and take the
+      // pair lock, so there is never a second live relationship for the pair.
+      // Consent still comes afterwards: pending -> accepted by them.
+      function isValidClaim() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return resource.data.status == 'pending'
+          && resource.data.protectedPersonUid == ''
+          && isInvitationId(resource.data.get('invitationId', null))
+          && request.auth.uid != resource.data.guardianUid
+          && invitationOpen(resource.data.createdAt)
+          && changed.hasOnly(['protectedPersonUid', 'updatedAt'])
+          && request.resource.data.protectedPersonUid == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && getAfter(invitationPath(resource.data.invitationId)).data.claimedBy == request.auth.uid
+          && getAfter(pairPath(resource.data.guardianUid, request.auth.uid)).data.relationshipId
+               == relationshipId;
+      }
+
+      // Location documents stored under this relationship, before / after
+      // the write.
+      function hasLocations() {
+        return exists(locationPath(relationshipId, 'protectedPerson'))
+          || exists(locationPath(relationshipId, 'guardian'));
+      }
+
+      function hasLocationsAfter() {
+        return existsAfter(locationPath(relationshipId, 'protectedPerson'))
+          || existsAfter(locationPath(relationshipId, 'guardian'));
+      }
+
+      // Battery and photos are removed with the connection, like location.
+      function hasSharedDataAfter() {
+        return hasLocationsAfter()
+          || existsAfter(relatedPath(relationshipId, 'battery', 'protectedPerson'))
+          || existsAfter(relatedPath(relationshipId, 'photos', 'request'))
+          || existsAfter(relatedPath(relationshipId, 'photos', 'latest'));
+      }
+
+      // Consent model. Only status (plus acceptedAt on acceptance) and
+      // updatedAt may change; identity, initiator, creation time and role
+      // are untouched.
+      //   pending  -> accepted   protected person only; acceptedAt = server time
+      //   pending  -> rejected   protected person only
+      //   pending  -> cancelled  guardian only
+      //   accepted -> removed    either participant, in one batch that also
+      //                          deletes both location documents, battery
+      //                          and photos
+      // (Only an accepted relationship can hold location, so the other
+      // closures have nothing to clean up.)
+      function isValidTransition() {
+        let before = resource.data.status;
+        let after = request.resource.data.status;
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return request.resource.data.updatedAt == request.time
+          && (
+            (before == 'pending' && after == 'accepted' && isProtectedPerson()
+              && changed.hasOnly(['status', 'acceptedAt', 'updatedAt'])
+              && request.resource.data.acceptedAt == request.time)
+            || (before == 'pending' && after == 'rejected' && isProtectedPerson()
+              && changed.hasOnly(['status', 'updatedAt']))
+            || (before == 'pending' && after == 'cancelled' && isGuardian()
+              && changed.hasOnly(['status', 'updatedAt']))
+            || (before == 'accepted' && after == 'removed'
+              && (isGuardian() || isProtectedPerson())
+              && changed.hasOnly(['status', 'updatedAt'])
+              && !hasSharedDataAfter())
+          );
+      }
+
+      // Identity projection: each participant edits only their own fields,
+      // on a pending or accepted relationship, with the server's updatedAt.
+      // Nothing else may change in the same write (status transitions stay
+      // separate), and the write must actually change an identity field.
+      //   guardian:         guardianDisplayName, guardianEmail (own email)
+      //   protected person: protectedPersonDisplayName
+      function isValidIdentityUpdate() {
+        let data = request.resource.data;
+        let changed = data.diff(resource.data).affectedKeys();
+        return resource.data.status in ['pending', 'accepted']
+          && data.updatedAt == request.time
+          && (
+            (isGuardian()
+              && changed.hasOnly(['guardianDisplayName', 'guardianEmail', 'updatedAt'])
+              && changed.hasAny(['guardianDisplayName', 'guardianEmail'])
+              && (!('guardianDisplayName' in changed) || isDisplayName(data.guardianDisplayName))
+              && (!('guardianEmail' in changed) || isOwnAccountEmail(data.guardianEmail)))
+            || (isProtectedPerson()
+              && changed.hasOnly(['protectedPersonDisplayName', 'updatedAt'])
+              && 'protectedPersonDisplayName' in changed
+              && isDisplayName(data.protectedPersonDisplayName))
+          );
+      }
+
+      allow read: if signedIn()
+        && (resource.data.guardianUid == request.auth.uid
+            || resource.data.protectedPersonUid == request.auth.uid);
+
+      // Never over anything left at this id (e.g. by a deletion outside the
+      // client), so stored data can't be reattached to new participants.
+      // Rules can't see leftover messages and alerts: delete a relationship
+      // recursively (see docs/DATABASE.md).
+      allow create: if signedIn() && isValidInvitation() && !hasLocations()
+        && !exists(relatedPath(relationshipId, 'battery', 'protectedPerson'))
+        && !exists(relatedPath(relationshipId, 'photos', 'request'))
+        && !exists(relatedPath(relationshipId, 'photos', 'latest'));
+
+      allow update: if signedIn()
+        && (isValidTransition() || isValidIdentityUpdate() || isValidClaim());
+
+      // Closing is a status change; the record stays (see header).
+      allow delete: if false;
+    }
+
+    // ── Location (Phase 13) ──────────────────────────────────────────────────
+    // guardian_relationships/{relationshipId}/locations/{party}
+    //   party 'protectedPerson': the protected person's periodic location.
+    //     The document existing IS their consent: they create it (no
+    //     coordinates) to start sharing and delete it to remove everything.
+    //     Updates can't recreate it. Setting pausedAt (server time) pauses:
+    //     the last location stays, and no fix is accepted until it is
+    //     removed again.
+    //   party 'guardian': the guardian's location, while they choose to share
+    //     it. It never carries a pause: the protected person could read it.
+    // Removing an accepted relationship deletes both documents atomically
+    // (enforced by the relationship rule). Documents whose relationship no
+    // longer exists are unreachable by every client; only the Admin SDK can
+    // remove them.
+    // Fields: latitude, longitude, accuracy (optional), recordedAt (when the
+    // device obtained the fix), updatedAt (server time), and enabledAt
+    // (server time consent was given) and pausedAt (server time, only while
+    // paused); the last two on protectedPerson only.
+    // Direction comes from the document id and the relationship itself, so no
+    // uid field exists to redirect. recordedAt must strictly increase, so a
+    // late or replayed write can never replace a newer location.
+    match /guardian_relationships/{relationshipId}/locations/{party} {
+      function rel() {
+        return get(relationshipPath(relationshipId)).data;
+      }
+
+      function isAccepted() {
+        return rel().status == 'accepted';
+      }
+
+      function isParticipant() {
+        let r = rel();
+        return request.auth.uid == r.guardianUid || request.auth.uid == r.protectedPersonUid;
+      }
+
+      // The signed-in user is the side this document belongs to.
+      function isOwner() {
+        let r = rel();
+        return (party == 'protectedPerson' && request.auth.uid == r.protectedPersonUid)
+          || (party == 'guardian' && request.auth.uid == r.guardianUid);
+      }
+
+      function isValidFix(d) {
+        return d.latitude is number && d.latitude >= -90 && d.latitude <= 90
+          && d.longitude is number && d.longitude >= -180 && d.longitude <= 180
+          && (!('accuracy' in d) || d.accuracy == null
+              || (d.accuracy is number && d.accuracy >= 0 && d.accuracy <= 100000))
+          && d.recordedAt is timestamp
+          && d.recordedAt <= request.time + duration.value(5, 'm')
+          && d.recordedAt > request.time - duration.value(1, 'd')
+          && d.updatedAt == request.time;
+      }
+
+      // Strictly newer than what is stored (or nothing stored yet).
+      function isNewerFix() {
+        return !('recordedAt' in resource.data)
+          || request.resource.data.recordedAt > resource.data.recordedAt;
+      }
+
+      allow get: if signedIn()
+        && party in ['protectedPerson', 'guardian']
+        && isParticipant()
+        && isAccepted();
+      allow list: if false;
+
+      // Consent (protected person) or a first location (guardian).
+      allow create: if signedIn() && isOwner() && isAccepted() && (
+        (party == 'protectedPerson'
+          && request.resource.data.keys().hasOnly(['enabledAt', 'updatedAt'])
+          && request.resource.data.enabledAt == request.time
+          && request.resource.data.updatedAt == request.time)
+        || (party == 'guardian'
+          && request.resource.data.keys().hasOnly(
+               ['latitude', 'longitude', 'accuracy', 'recordedAt', 'updatedAt'])
+          && isValidFix(request.resource.data))
+      );
+
+      // A new fix; consent time is never rewritten, and none is accepted
+      // while paused (e.g. one queued on another device).
+      function isFixUpdate() {
+        return !('pausedAt' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['latitude', 'longitude', 'accuracy', 'recordedAt', 'updatedAt'])
+          && isValidFix(request.resource.data)
+          && isNewerFix();
+      }
+
+      // Pausing or resuming, and nothing else in the same write. A pause
+      // keeps its time: it can't be moved, only ended.
+      function isPauseChange() {
+        let d = request.resource.data;
+        return party == 'protectedPerson'
+          && d.diff(resource.data).affectedKeys().hasOnly(['pausedAt'])
+          && (!('pausedAt' in d)
+              || (!('pausedAt' in resource.data) && d.pausedAt == request.time));
+      }
+
+      allow update: if signedIn() && isOwner() && isAccepted()
+        && (isFixUpdate() || isPauseChange());
+
+      // Not accepted once this write's batch completes: either already
+      // closed, or being closed by the same batch (see accepted -> removed).
+      function isClosedAfter() {
+        return getAfter(relationshipPath(relationshipId)).data.status != 'accepted';
+      }
+
+      // The owner can always remove their own location (removing it).
+      // Either participant (judged before the write) can remove the rest once
+      // the relationship is closed, including in the batch that closes it.
+      allow delete: if signedIn() && (isOwner() || (isParticipant() && isClosedAfter()));
+    }
+
+    // ── Messages (Phase 15) ──────────────────────────────────────────────────
+    // { senderUid, text, sentAt }. Append-only: nobody edits or deletes, so
+    // neither side can rewrite what was said.
+    match /guardian_relationships/{relationshipId}/messages/{messageId} {
+      allow read: if inAcceptedConnection(relationshipId);
+      allow create: if inAcceptedConnection(relationshipId)
+        && request.resource.data.keys().hasOnly(['senderUid', 'text', 'sentAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && isText(request.resource.data.text, 2000)
+        && request.resource.data.sentAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Each participant's own marker (when the newest message they saw was
+    // sent; never moved back), private to them: there are no read
+    // receipts, so it isn't readable by the other side.
+    match /guardian_relationships/{relationshipId}/reads/{uid} {
+      allow get: if inAcceptedConnection(relationshipId) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if inAcceptedConnection(relationshipId)
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastReadAt'])
+        && request.resource.data.lastReadAt is timestamp
+        && request.resource.data.lastReadAt <= request.time
+        && (resource == null || request.resource.data.lastReadAt >= resource.data.lastReadAt);
+      allow delete: if false;
+    }
+
+    // ── Alerts (Phase 15) ────────────────────────────────────────────────────
+    // { senderUid, message, createdAt, acknowledgedAt, and optionally
+    //   latitude, longitude, accuracy, locationRecordedAt }.
+    // The sender can't acknowledge their own alert, and an acknowledgement
+    // can't be undone or re-dated.
+    match /guardian_relationships/{relationshipId}/alerts/{alertId} {
+      function hasValidPlace(d) {
+        return d.latitude is number && d.latitude >= -90 && d.latitude <= 90
+          && d.longitude is number && d.longitude >= -180 && d.longitude <= 180
+          && (d.get('accuracy', null) == null
+              || (d.accuracy is number && d.accuracy >= 0 && d.accuracy <= 100000))
+          && isRecentReading(d.locationRecordedAt);
+      }
+
+      function hasNoPlace(d) {
+        return !d.keys().hasAny(['latitude', 'longitude', 'accuracy', 'locationRecordedAt']);
+      }
+
+      allow read: if inAcceptedConnection(relationshipId);
+      allow create: if inAcceptedConnection(relationshipId)
+        && request.resource.data.keys().hasOnly(
+             ['senderUid', 'message', 'createdAt', 'acknowledgedAt',
+              'latitude', 'longitude', 'accuracy', 'locationRecordedAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && isText(request.resource.data.message, 500)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.acknowledgedAt == null
+        && (hasNoPlace(request.resource.data) || hasValidPlace(request.resource.data));
+      allow update: if inAcceptedConnection(relationshipId)
+        && request.auth.uid != resource.data.senderUid
+        && resource.data.acknowledgedAt == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acknowledgedAt'])
+        && request.resource.data.acknowledgedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ── Battery (Phase 15) ───────────────────────────────────────────────────
+    // Same consent model as location: the document existing is the consent.
+    match /guardian_relationships/{relationshipId}/battery/{party} {
+      allow get: if party == 'protectedPerson' && inAcceptedConnection(relationshipId);
+      allow list: if false;
+      allow create: if party == 'protectedPerson'
+        && isAcceptedProtectedPerson(relationshipId)
+        && request.resource.data.keys().hasOnly(['enabledAt', 'updatedAt'])
+        && request.resource.data.enabledAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if party == 'protectedPerson'
+        && isAcceptedProtectedPerson(relationshipId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['level', 'charging', 'recordedAt', 'updatedAt'])
+        && request.resource.data.level is int
+        && request.resource.data.level >= 0 && request.resource.data.level <= 100
+        && request.resource.data.charging is bool
+        && isRecentReading(request.resource.data.recordedAt)
+        && (!('recordedAt' in resource.data)
+            || request.resource.data.recordedAt > resource.data.recordedAt)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if (party == 'protectedPerson' && isAcceptedProtectedPerson(relationshipId))
+        || isClosingParticipant(relationshipId);
+    }
+
+    // ── Photos (Phase 15) ────────────────────────────────────────────────────
+    // photos/request: { status, requestedAt, answeredAt }. The guardian asks;
+    //   the protected person answers 'sent' or 'declined'. Nothing on their
+    //   device happens without them.
+    // photos/latest: { image, takenAt, updatedAt }. Written only by the
+    //   protected person, removable by them at any time.
+    match /guardian_relationships/{relationshipId}/photos/{photoId} {
+      function isAsk(d) {
+        return d.keys().hasOnly(['status', 'requestedAt', 'answeredAt'])
+          && d.status == 'pending'
+          && d.requestedAt == request.time
+          && d.answeredAt == null;
+      }
+
+      function isPhoto(d) {
+        return d.keys().hasOnly(['image', 'takenAt', 'updatedAt'])
+          && d.image is bytes && d.image.size() > 0 && d.image.size() <= 716800
+          && isRecentReading(d.takenAt)
+          && d.updatedAt == request.time;
+      }
+
+      allow get: if photoId in ['request', 'latest'] && inAcceptedConnection(relationshipId);
+      allow list: if false;
+
+      allow create: if
+        (photoId == 'request' && isAcceptedGuardian(relationshipId)
+          && isAsk(request.resource.data))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId)
+          && isPhoto(request.resource.data));
+
+      allow update: if
+        // Asking again, once the last request was answered.
+        (photoId == 'request' && isAcceptedGuardian(relationshipId)
+          && resource.data.status != 'pending'
+          && isAsk(request.resource.data))
+        // Answering a pending request. 'sent' needs a photo stored with it.
+        || (photoId == 'request' && isAcceptedProtectedPerson(relationshipId)
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'answeredAt'])
+          && request.resource.data.answeredAt == request.time
+          && (request.resource.data.status == 'declined'
+              || (request.resource.data.status == 'sent'
+                  && getAfter(relatedPath(relationshipId, 'photos', 'latest')).data.updatedAt
+                       == request.time)))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId)
+          && isPhoto(request.resource.data));
+
+      allow delete: if
+        (photoId == 'request' && isAcceptedGuardian(relationshipId))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId))
+        || isClosingParticipant(relationshipId);
+    }
+
+    // ── Push devices (Phase 15) ──────────────────────────────────────────────
+    // users/{uid}/devices/{id}: { token, updatedAt }. Only the owner; read by
+    // the Admin SDK when it sends a notification.
+    match /users/{userId}/devices/{deviceId} {
+      allow get, delete: if signedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && isText(request.resource.data.token, 4096)
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // ── Invitations (Phase 12) ───────────────────────────────────────────────
+    // invitations/{sha256(code)}: { relationshipId, guardianUid, createdAt,
+    // claimedBy, claimedAt }. guardianUid only lets the redeemer address the
+    // pair lock; no names, emails or profile data. The relationship stays the
+    // source of truth. Never listable; fetchable by exact id only, and only
+    // while redeemable (or by the person who redeemed it). A missing, expired,
+    // cancelled or already-used invitation is refused the same way, so a
+    // probe learns nothing.
+    match /invitations/{invitationId} {
+      function relationship() {
+        return get(relationshipPath(resource.data.relationshipId)).data;
+      }
+
+      function redeemable() {
+        let rel = relationship();
+        return resource.data.claimedBy == null
+          && rel.status == 'pending'
+          && rel.protectedPersonUid == ''
+          && rel.guardianUid != request.auth.uid
+          && invitationOpen(rel.createdAt);
+      }
+
+      allow get: if signedIn()
+        && (resource.data.claimedBy == request.auth.uid || redeemable());
+      allow list: if false;
+
+      // Created by the guardian together with the code invitation it opens.
+      allow create: if signedIn()
+        && isInvitationId(invitationId)
+        && request.resource.data.keys().hasOnly(
+             ['relationshipId', 'guardianUid', 'createdAt', 'claimedBy', 'claimedAt'])
+        && request.resource.data.relationshipId is string
+        && request.resource.data.guardianUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.claimedBy == null
+        && request.resource.data.claimedAt == null
+        && getAfter(relationshipPath(request.resource.data.relationshipId)).data.guardianUid
+             == request.auth.uid
+        && getAfter(relationshipPath(request.resource.data.relationshipId)).data.get('invitationId', null)
+             == invitationId
+        && getAfter(relationshipPath(request.resource.data.relationshipId)).data.protectedPersonUid
+             == '';
+
+      // Single-use claim, in the same batch that binds the relationship to
+      // the claimant (that rule enforces expiry and state).
+      allow update: if signedIn()
+        && redeemable()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['claimedBy', 'claimedAt'])
+        && request.resource.data.claimedBy == request.auth.uid
+        && request.resource.data.claimedAt == request.time
+        && getAfter(relationshipPath(resource.data.relationshipId)).data.protectedPersonUid
+             == request.auth.uid;
+
+      allow delete: if false;
+    }
+
+    // ── Pair locks (Phase 12) ────────────────────────────────────────────────
+    // guardian_pairs/{guardianUid}_{protectedPersonUid}: { relationshipId }.
+    // Written only by a claim, so the same two people can't hold two live
+    // relationships at once. A lock pointing at a closed relationship may be
+    // taken over; otherwise it can't be replaced. Never readable by clients.
+    match /guardian_pairs/{pairId} {
+      function claimingRelationship() {
+        return getAfter(relationshipPath(request.resource.data.relationshipId)).data;
+      }
+
+      function isValidLock() {
+        let rel = claimingRelationship();
+        return request.resource.data.keys().hasOnly(['relationshipId'])
+          && request.resource.data.relationshipId is string
+          && rel.protectedPersonUid == request.auth.uid
+          && pairId == rel.guardianUid + '_' + request.auth.uid;
+      }
+
+      allow read: if false;
+      allow create: if signedIn() && isValidLock();
+      allow update: if signedIn()
+        && isValidLock()
+        && isClosedStatus(get(relationshipPath(resource.data.relationshipId)).data.status);
+      allow delete: if false;
+    }
+  }
+}
