@@ -108,6 +108,35 @@ class _FakeFirestore implements FirebaseFirestore {
   CollectionReference<Map<String, dynamic>> collection(String collectionPath) =>
       _FakeCollection(this, collectionPath);
 
+  int batches = 0;
+
+  @override
+  WriteBatch batch() => _FakeBatch(this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Writes only what is committed, all at once.
+class _FakeBatch implements WriteBatch {
+  _FakeBatch(this._db);
+  final _FakeFirestore _db;
+  final List<_Write> _pending = <_Write>[];
+
+  @override
+  void update<T>(DocumentReference<T> document, T data) =>
+      _pending.add(_Write('update', document.path, (data as Map<Object?, Object?>).cast<String, dynamic>()));
+
+  @override
+  void delete(DocumentReference<Object?> document) =>
+      _pending.add(_Write('delete', document.path, const <String, dynamic>{}));
+
+  @override
+  Future<void> commit() async {
+    _db.batches++;
+    _db.writes.addAll(_pending);
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -140,6 +169,10 @@ class _FakeDoc implements DocumentReference<Map<String, dynamic>> {
 
   @override
   final String id;
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String collectionPath) =>
+      _FakeCollection(_db, '$path/$collectionPath');
 
   @override
   Future<void> set(Map<String, dynamic> data, [SetOptions? options]) async =>
@@ -288,6 +321,28 @@ void main() {
         });
       });
     }
+  });
+
+  test('ending a connection closes it and deletes everything shared, in one batch', () async {
+    final _FakeFirestore db = _FakeFirestore();
+    await RelationshipService(db).endConnection('r1');
+
+    expect(db.batches, 1);
+    expect(db.writes.first.path, 'guardian_relationships/r1');
+    expect(db.writes.first.data, <String, dynamic>{
+      'status': 'removed',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    expect(
+      <String>[for (final _Write w in db.writes.skip(1)) '${w.kind} ${w.path}'],
+      unorderedEquals(<String>[
+        for (final String shared in <String>[
+          'locations/protectedPerson', 'locations/guardian', 'battery/protectedPerson',
+          'photos/request', 'photos/latest',
+        ])
+          'delete guardian_relationships/r1/$shared',
+      ]),
+    );
   });
 
   group('Phase 11: participant-owned identity writes', () {

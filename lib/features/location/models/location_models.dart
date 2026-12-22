@@ -43,6 +43,7 @@ class SharedLocation {
     required this.recordedAt,
     this.accuracyMeters,
     this.receivedAt,
+    this.pausedAt,
   });
 
   final double latitude;
@@ -55,6 +56,10 @@ class SharedLocation {
   /// When the server stored it (null while a local write is pending).
   final DateTime? receivedAt;
 
+  /// When its owner paused sharing and left this behind; null while they
+  /// share. Only a protected person's location has it.
+  final DateTime? pausedAt;
+
   /// Parses a stored location, or null when any required field is missing or
   /// out of range: a bad record is never shown as a place.
   static SharedLocation? fromMap(Map<String, dynamic>? map) {
@@ -66,16 +71,21 @@ class SharedLocation {
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
     final Object? accuracy = map['accuracy'];
     final Object? updated = map['updatedAt'];
+    final Object? paused = map['pausedAt'];
     return SharedLocation(
       latitude: lat.toDouble(),
       longitude: lng.toDouble(),
       recordedAt: recorded.toDate(),
       accuracyMeters: accuracy is num && accuracy >= 0 ? accuracy.toDouble() : null,
       receivedAt: updated is Timestamp ? updated.toDate() : null,
+      pausedAt: paused is Timestamp ? paused.toDate() : null,
     );
   }
 
   bool isStale(DateTime now) => now.difference(recordedAt) > LocationSharingPolicy.staleAfter;
+
+  /// Not to be taken for where they are: outdated, or paused.
+  bool isOld(DateTime now) => pausedAt != null || isStale(now);
 
   @override
   bool operator ==(Object other) =>
@@ -84,17 +94,23 @@ class SharedLocation {
       other.longitude == longitude &&
       other.accuracyMeters == accuracyMeters &&
       other.recordedAt == recordedAt &&
-      other.receivedAt == receivedAt;
+      other.receivedAt == receivedAt &&
+      other.pausedAt == pausedAt;
 
   @override
-  int get hashCode => Object.hash(latitude, longitude, accuracyMeters, recordedAt, receivedAt);
+  int get hashCode => Object.hash(latitude, longitude, accuracyMeters, recordedAt, receivedAt, pausedAt);
 }
 
 /// A protected person's sharing state for one relationship. It exists only
-/// while they have chosen to share; [latest] is null until the first fix
-/// arrives.
+/// from when they first chose to share until they remove it, also while
+/// [paused]; [latest] is null until the first fix arrives.
 class ProtectedPersonLocationShare {
-  const ProtectedPersonLocationShare({this.enabledAt, this.latest});
+  const ProtectedPersonLocationShare({
+    this.enabledAt,
+    this.latest,
+    this.paused = false,
+    this.pausedAt,
+  });
 
   /// When they turned sharing on (server time; null while pending).
   final DateTime? enabledAt;
@@ -103,11 +119,24 @@ class ProtectedPersonLocationShare {
   /// still pending on this device). Stored is not the same as seen.
   final SharedLocation? latest;
 
+  /// They paused: nothing is sent, and the guardian keeps [latest].
+  final bool paused;
+
+  /// When (server time). Null until the server has confirmed the pause.
+  final DateTime? pausedAt;
+
+  /// Paused on this device, but the guardian may not see that yet.
+  bool get pausing => paused && pausedAt == null;
+
   static ProtectedPersonLocationShare fromMap(Map<String, dynamic> map) {
     final Object? enabled = map['enabledAt'];
+    final Object? paused = map['pausedAt'];
     return ProtectedPersonLocationShare(
       enabledAt: enabled is Timestamp ? enabled.toDate() : null,
       latest: SharedLocation.fromMap(map),
+      // The server's time is null until it confirms; the field is there at once.
+      paused: map.containsKey('pausedAt'),
+      pausedAt: paused is Timestamp ? paused.toDate() : null,
     );
   }
 }

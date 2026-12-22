@@ -12,11 +12,13 @@ import 'package:guardian/features/auth/models/app_user.dart';
 import 'package:guardian/features/auth/models/auth_role.dart';
 import 'package:guardian/features/auth/providers/auth_providers.dart';
 import 'package:guardian/features/dashboard/presentation/dashboard_screen.dart';
+import 'package:guardian/features/dashboard/presentation/pages/home_page.dart';
 import 'package:guardian/features/dashboard/presentation/widgets/guardian_floating_button.dart';
 import 'package:guardian/features/dashboard/presentation/widgets/guardian_halo.dart';
 import 'package:guardian/features/dashboard/presentation/widgets/protected_person_card.dart';
 import 'package:guardian/features/family/models/models.dart';
 import 'package:guardian/features/family/providers/family_providers.dart';
+import 'package:guardian/features/protected/presentation/pages/protected_home_page.dart';
 import 'package:guardian/features/protected/presentation/protected_home_screen.dart';
 
 import 'support/location_fakes.dart';
@@ -108,8 +110,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(_activeAsset(tester), GuardianIcons.home);
 
-      // One slot = 92px / 0.75 sensitivity â‰ˆ 123px of finger travel.
-      await _haloDrag(tester, -130);
+      // One step of the wheel, with a little to spare.
+      final double step = GuardianHalo.stepTravel + 4;
+      await _haloDrag(tester, -step);
 
       expect(find.byType(GuardianHalo), findsNothing);
       expect(_activeAsset(tester), GuardianIcons.location);
@@ -122,23 +125,28 @@ void main() {
       await tester.pumpWidget(_app(const DashboardScreen(), overrides: dashboardOverrides()));
       await tester.pumpAndSettle();
 
-      await _haloDrag(tester, 130);
+      await _haloDrag(tester, GuardianHalo.stepTravel + 4);
 
       expect(find.text('Settings'), findsOneWidget);
-      expect(find.text('Logout'), findsOneWidget);
+      expect(find.text('Log out'), findsOneWidget);
       // Settings is a sheet, so the committed page stays Home.
       expect(_activeAsset(tester), GuardianIcons.home);
     });
 
-    testWidgets('tap on the docked button returns Home', (tester) async {
+    testWidgets('Home is one tap away inside the open wheel', (tester) async {
       _setPhoneSize(tester);
       await tester.pumpWidget(_app(const DashboardScreen(), overrides: dashboardOverrides()));
       await tester.pumpAndSettle();
 
-      await _haloDrag(tester, -130 * 4); // â†’ Alert
+      await _haloDrag(tester, -GuardianHalo.stepTravel * 4); // to Alert
       expect(_activeAsset(tester), GuardianIcons.alert);
 
       await tester.tap(find.byType(GuardianFloatingButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+        of: find.byType(GuardianHalo),
+        matching: find.byKey(const ValueKey<HaloItem>(HaloItem.home)),
+      ));
       await tester.pumpAndSettle();
       expect(_activeAsset(tester), GuardianIcons.home);
     });
@@ -164,16 +172,12 @@ void main() {
         expect(find.text(fake), findsNothing, reason: '"$fake" should be gone');
       }
 
-      // Alert: honest notice, send is present but disabled.
-      expect(find.textContaining('Alert sending isn\'t connected yet'), findsOneWidget);
-      final FilledButton send = tester.widget<FilledButton>(
-        find.ancestor(of: find.text('Send alert'), matching: find.byType(FilledButton)),
-      );
-      expect(send.onPressed, isNull);
-
-      // Messages: empty, disabled input.
-      expect(find.text('No messages yet'), findsOneWidget);
-      expect(find.text('Messaging isn\'t available yet'), findsOneWidget);
+      // With no one connected, each page says so and offers no dead controls.
+      expect(find.text('No one to alert yet'), findsOneWidget);
+      expect(find.text('Send alert'), findsNothing);
+      expect(find.text('No one to message yet'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('No one to ask yet'), findsOneWidget);
     });
 
     testWidgets('lays out without overflow on a wide desktop window', (tester) async {
@@ -234,11 +238,11 @@ void main() {
         ],
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Spouse'), findsOneWidget);
-      expect(find.text('Status unknown'), findsOneWidget);
-      // Phase 2: with nothing known, the three unknown rows collapse into one
-      // honest sentence instead of three "Not available yet" values. Phase 13:
-      // their location sharing is known (off), so the sentence says so.
+      expect(
+        find.descendant(of: find.byType(HomePage), matching: find.text('Spouse')),
+        findsOneWidget,
+      );
+      // Their location sharing is known (off), so one sentence says so.
       expect(find.text(ProtectedPersonCard.sharingOffMessage), findsOneWidget);
       expect(find.text('Not available yet'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -263,7 +267,10 @@ void main() {
     });
   });
 
-  group('Protected Person F1', () {
+  group('Protected Person', () {
+    // Their other pages stay mounted behind Home.
+    Finder onHome(Finder f) => find.descendant(of: find.byType(ProtectedHomePage), matching: f);
+
     testWidgets('shows the guardian from the relationship\'s identity projection',
         (tester) async {
       _setPhoneSize(tester);
@@ -280,13 +287,9 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expect(find.text('Arjun'), findsOneWidget);
-      // Phase 3: the pill states the consent state ("Accepted") rather than
-      // "Connected", which could read as live presence.
-      expect(find.text('Accepted'), findsOneWidget);
+      expect(onHome(find.text('Arjun')), findsOneWidget);
+      // Nothing that could read as live presence.
       expect(find.text('Connected'), findsNothing);
-      // Location, battery and activity.
-      expect(find.text('Not shared'), findsNWidgets(3));
       expect(find.textContaining('Placeholder'), findsNothing);
       expect(tester.takeException(), isNull);
     });
@@ -313,24 +316,7 @@ void main() {
         ],
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Your guardian'), findsOneWidget);
-      expect(find.text('Accepted'), findsOneWidget);
-    });
-
-    testWidgets('Settings opens the existing sheet with Logout', (tester) async {
-      _setPhoneSize(tester);
-      await tester.pumpWidget(_app(
-        const ProtectedHomeScreen(),
-        overrides: [
-          myGuardianRelationshipProvider.overrideWith((ref) => Stream.value(null)),
-        ],
-      ));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byTooltip('Settings'));
-      await tester.pumpAndSettle();
-      expect(find.text('Logout'), findsOneWidget);
-      expect(find.text('Riya'), findsOneWidget); // profile row shows the name
+      expect(onHome(find.text('Your guardian')), findsOneWidget);
     });
   });
 

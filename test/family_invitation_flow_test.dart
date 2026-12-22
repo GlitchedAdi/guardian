@@ -21,11 +21,15 @@ import 'package:guardian/features/dashboard/presentation/widgets/protected_perso
 import 'package:guardian/features/family/models/models.dart';
 import 'package:guardian/features/family/presentation/family_invitations_panel.dart';
 import 'package:guardian/features/family/presentation/create_invitation_screen.dart';
+import 'package:guardian/features/family/presentation/family_page.dart';
+import 'package:guardian/features/family/presentation/invitation_redeem.dart';
 import 'package:guardian/features/family/presentation/invitation_review_screen.dart';
 import 'package:guardian/features/family/presentation/join_invitation_screen.dart';
 import 'package:guardian/features/family/providers/family_providers.dart';
 import 'package:guardian/features/family/repositories/relationship_repository.dart';
+import 'package:guardian/features/family/services/code_scanner.dart';
 import 'package:guardian/features/family/services/invitation_code.dart';
+import 'package:guardian/features/protected/presentation/pages/protected_home_page.dart';
 import 'package:guardian/features/protected/presentation/protected_home_screen.dart';
 
 import 'support/location_fakes.dart';
@@ -194,6 +198,15 @@ class _NoProfileReads implements FirestoreUserService {
   }
 }
 
+/// A device without a camera to scan with: the typing path these tests cover
+/// (scanning is in invitation_qr_test.dart).
+class _TypingOnly implements CodeScanner {
+  @override
+  bool get isSupported => false;
+  @override
+  CodeScannerSession open() => throw UnimplementedError();
+}
+
 /// Same route names as AppRouter.
 GoRouter _router(String initialLocation) => GoRouter(
       initialLocation: initialLocation,
@@ -242,6 +255,7 @@ Future<_Harness> _pump(
       currentAppUserProvider.overrideWith((ref) async => me),
       relationshipRepositoryProvider.overrideWithValue(h.repo),
       firestoreUserServiceProvider.overrideWithValue(h.users),
+      codeScannerProvider.overrideWithValue(_TypingOnly()),
     ],
     child: MaterialApp.router(
       theme: AppTheme.dark(),
@@ -268,9 +282,19 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+const String _receivedText = 'wants to be your guardian. Nothing is shared unless you accept.';
+
+/// From Home to the screen that creates a code.
+Future<void> _openCreate(WidgetTester tester) async {
+  await _tap(tester, 'Add family');
+  await _tap(tester, 'Show my code');
+}
+
 void _expectFull(WidgetTester tester, Finder text) {
   expect(text, findsWidgets);
-  for (final Element e in text.evaluate()) {
+  final Finder painted = find.descendant(of: text, matching: find.byType(RichText));
+  expect(painted, findsWidgets);
+  for (final Element e in painted.evaluate()) {
     final RenderParagraph p = e.renderObject! as RenderParagraph;
     expect(p.didExceedMaxLines, isFalse);
   }
@@ -280,6 +304,7 @@ void main() {
   test('the routes exist in the app router, and no code appears in any URL', () {
     expect(AppRouter.router.namedLocation('family-invite'), '/family/invite');
     expect(AppRouter.router.namedLocation('family-join'), '/family/join');
+    expect(AppRouter.router.namedLocation('family-scan'), '/family/scan');
     expect(
       AppRouter.router.namedLocation('family-invitation', pathParameters: <String, String>{'id': 'rel-1'}),
       '/family/invitation/rel-1',
@@ -288,25 +313,28 @@ void main() {
 
   // ── Guardian ──────────────────────────────────────────────────────────────
   group('Guardian: create an invitation', () {
-    testWidgets('Home offers "Add family member" and "Have an invitation code?"', (tester) async {
+    testWidgets('Home offers one "Add family", which asks which way round', (tester) async {
       await _pump(tester, me: _alice);
-      expect(_button('Add family member'), findsOneWidget);
-      expect(_button('Have an invitation code?'), findsOneWidget);
+      expect(_button('Add family'), findsOneWidget);
+      await _tap(tester, 'Add family');
+      expect(find.text('Show my code'), findsOneWidget);
+      expect(find.text('Enter a code'), findsOneWidget);
     });
 
     testWidgets('creating shows the code once, formatted, with honest copy', (tester) async {
       final _Harness h = await _pump(tester, me: _alice);
-      await _tap(tester, 'Add family member');
-      expect(find.text('Add family member'), findsOneWidget);
+      await _openCreate(tester);
+      expect(find.text('Who are you adding?'), findsOneWidget);
+      expect(find.textContaining(breakableEmail('Alice Sharma, alice@example.com')), findsOneWidget,
+          reason: 'says what they will see before it is created');
 
       await _tap(tester, 'Child');
-      await _tap(tester, 'Create invitation');
 
       expect(h.repo.calls, <String>['create:alice:child:Alice Sharma:alice@example.com']);
-      expect(find.text('Invitation created'), findsOneWidget);
-      expect(find.text('K7Q2-M9XW-4DPV-8RTZ-3HNB'), findsOneWidget);
-      expect(find.text('Works once · Expires Oct 14, 2026'), findsOneWidget);
-      expect(find.textContaining('Guardian doesn\'t send it for you'), findsOneWidget);
+      expect(find.text('Let them scan this'), findsOneWidget);
+      expect(find.text('K7Q2-M9XW-4DPV-\n8RTZ-3HNB'), findsOneWidget);
+      expect(find.textContaining('Works once, until Oct 14, 2026'), findsOneWidget);
+      expect(find.textContaining('is shown only here. Give it only to the person you mean'), findsOneWidget);
       for (final String dishonest in <String>['Invitation sent', 'Sent to', 'Delivered', 'notified']) {
         expect(find.textContaining(dishonest), findsNothing, reason: dishonest);
       }
@@ -315,7 +343,7 @@ void main() {
     testWidgets('the code is announced character by character and is selectable', (tester) async {
       final SemanticsHandle handle = tester.ensureSemantics();
       await _pump(tester, me: _alice, at: '/family/invite');
-      await _tap(tester, 'Create invitation');
+      await _tap(tester, 'Other');
 
       expect(find.bySemanticsLabel('Invitation code: K 7 Q 2, M 9 X W, 4 D P V, 8 R T Z, 3 H N B'),
           findsOneWidget);
@@ -336,39 +364,45 @@ void main() {
           .setMockMethodCallHandler(SystemChannels.platform, null));
 
       await _pump(tester, me: _alice, at: '/family/invite');
-      await _tap(tester, 'Create invitation');
+      await _tap(tester, 'Other');
       await _tap(tester, 'Copy code');
 
       expect(clipboard, <String>['K7Q2-M9XW-4DPV-8RTZ-3HNB']);
-      expect(find.text('Copied to the clipboard.'), findsOneWidget);
+      expect(find.text('Copied'), findsOneWidget);
+      // Ready to copy again a moment later.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied'), findsNothing);
     });
 
     testWidgets('a failure says so and shows no code', (tester) async {
       final _Repo repo = _Repo()..createError = Exception('offline');
       await _pump(tester, me: _alice, at: '/family/invite', repo: repo);
-      await _tap(tester, 'Create invitation');
-      expect(find.textContaining('Couldn\'t create the invitation'), findsOneWidget);
-      expect(find.text('Invitation created'), findsNothing);
+      await _tap(tester, 'Other');
+      expect(find.textContaining('Couldn\'t create the code'), findsOneWidget);
+      expect(find.text('Let them scan this'), findsNothing);
     });
 
     testWidgets('while creating, the action is inactive and shows progress', (tester) async {
       final _Repo repo = _Repo()..hold = Completer<void>();
       await _pump(tester, me: _alice, at: '/family/invite', repo: repo);
-      await tester.ensureVisible(find.text('Create invitation'));
+      await tester.ensureVisible(find.text('Parent'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Create invitation'));
+      await tester.tap(find.text('Parent'));
       await tester.pump();
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(tester.widget<ButtonStyleButton>(_button('Create invitation')).onPressed, isNull);
+      expect(tester.widget<ButtonStyleButton>(_button('Parent')).onPressed, isNull);
+      expect(tester.widget<ButtonStyleButton>(_button('Child')).onPressed, isNull,
+          reason: 'one code, for one answer');
       repo.hold!.complete();
       await tester.pumpAndSettle();
     });
 
-    testWidgets('Done returns to Home', (tester) async {
+    testWidgets('Close returns to Home', (tester) async {
       await _pump(tester, me: _alice);
-      await _tap(tester, 'Add family member');
-      await _tap(tester, 'Create invitation');
-      await _tap(tester, 'Done');
+      await _openCreate(tester);
+      await _tap(tester, 'Other');
+      await _tap(tester, 'Close');
       expect(find.byType(DashboardScreen), findsOneWidget);
     });
   });
@@ -379,20 +413,19 @@ void main() {
       final _Repo repo = _Repo()..put(_rel(protectedPersonUid: ''));
       await _pump(tester, me: _alice, repo: repo);
 
-      expect(find.text('Invitations you created'), findsOneWidget);
-      expect(find.text('Invitation · Child'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
-      expect(find.textContaining('Not used yet. Expires'), findsOneWidget);
+      expect(find.textContaining('Code not used yet. Works until'), findsOneWidget);
+      expect(find.text('Cancel invitation'), findsNothing, reason: 'one quiet line until opened');
 
+      await _tap(tester, 'Waiting for your child to join');
       await _tap(tester, 'Cancel invitation');
       expect(repo.calls, <String>['status:rel-1:cancelled']);
-      expect(find.text('Invitation · Child'), findsNothing);
+      expect(find.text('Waiting for your child to join'), findsNothing);
     });
 
     testWidgets('a used code says it is waiting for their answer (no name yet)', (tester) async {
       final _Repo repo = _Repo()..put(_rel());
       await _pump(tester, me: _alice, repo: repo);
-      expect(find.text('Code used. Waiting for their answer.'), findsOneWidget);
+      expect(find.text('Waiting for your child to answer'), findsOneWidget);
       expect(find.textContaining('Bob'), findsNothing);
     });
 
@@ -401,8 +434,10 @@ void main() {
       final _Repo repo = _Repo()
         ..put(_rel(protectedPersonUid: '', createdAt: DateTime.now().subtract(const Duration(days: 8))));
       await _pump(tester, me: _alice, repo: repo);
-      expect(find.text('Expired'), findsOneWidget);
-      expect(find.text('Expired. Cancel it and create a new one.'), findsOneWidget);
+      expect(find.text('Invitation expired'), findsOneWidget);
+      await _tap(tester, 'Invitation expired');
+      await _tap(tester, 'Remove');
+      expect(repo.calls, <String>['status:rel-1:cancelled']);
     });
 
     testWidgets('after acceptance, Home shows the protected person\'s own name', (tester) async {
@@ -411,8 +446,7 @@ void main() {
       final _Harness h = await _pump(tester, me: _alice, repo: repo);
       expect(find.descendant(of: find.byType(ProtectedPersonCard), matching: find.text('Bob Kumar')),
           findsOneWidget);
-      expect(find.text('Child · Connected since Oct 7, 2026'), findsOneWidget);
-      expect(find.text('Invitations you created'), findsNothing);
+      expect(find.textContaining('Waiting for'), findsNothing);
       expect(h.users.requested, isEmpty);
     });
 
@@ -434,7 +468,7 @@ void main() {
       await _tap(tester, 'Continue');
 
       expect(h.repo.calls, <String>['redeem:WRONG:bob']);
-      expect(find.text(JoinInvitationScreen.unavailableMessage), findsOneWidget);
+      expect(find.text(InvitationMessages.unavailable), findsOneWidget);
       expect(find.textContaining('belongs to'), findsNothing);
     });
 
@@ -452,13 +486,13 @@ void main() {
       await tester.enterText(find.byType(TextField), _code);
       await _tap(tester, 'Continue');
 
-      expect(find.text(JoinInvitationScreen.pendingMessage('Alice Sharma')), findsOneWidget);
+      expect(find.text(InvitationMessages.pending('Alice Sharma')), findsOneWidget);
       expect(find.textContaining('Check Home'), findsNothing);
       expect(find.text('Open Guardian'), findsNothing);
 
       await _tap(tester, 'Review invitation');
       // The existing invitation's own review, unchanged: nothing new created.
-      expect(find.text('Invitation to connect'), findsOneWidget);
+      expect(find.text('wants to be your guardian.'), findsOneWidget);
       expect(find.text('Accept'), findsOneWidget);
       expect(h.repo.calls, <String>['redeem:$_code:bob']);
       expect(repo.rels.keys, <String>['rel-old']);
@@ -477,7 +511,7 @@ void main() {
       await tester.enterText(find.byType(TextField), _code);
       await _tap(tester, 'Continue');
 
-      expect(find.text(JoinInvitationScreen.connectedMessage('Alice Sharma')), findsOneWidget);
+      expect(find.text(InvitationMessages.connected('Alice Sharma')), findsOneWidget);
       expect(find.text('Review invitation'), findsNothing);
       await _tap(tester, 'Open Guardian');
       expect(find.byType(ProtectedHomeScreen), findsOneWidget);
@@ -495,7 +529,7 @@ void main() {
       await tester.enterText(find.byType(TextField), _code);
       await _tap(tester, 'Continue');
       // No identity on the relationship (older record): a neutral name.
-      expect(find.text(JoinInvitationScreen.connectedMessage('this guardian')), findsOneWidget);
+      expect(find.text(InvitationMessages.connected('this guardian')), findsOneWidget);
       await _tap(tester, 'Open Guardian');
       expect(find.byType(ProtectedHomeScreen), findsNothing);
       expect(find.byType(DashboardScreen), findsOneWidget);
@@ -506,11 +540,12 @@ void main() {
       final _Repo repo = _Repo()
         ..put(_rel(id: 'mine', protectedPersonUid: '').copyWith(invitationId: ownId));
       final _Harness h = await _pump(tester, me: _alice, repo: repo);
-      await _tap(tester, 'Have an invitation code?');
+      await _tap(tester, 'Add family');
+      await _tap(tester, 'Enter a code');
       await tester.enterText(find.byType(TextField), 'k7q2-m9xw-4dpv-8rtz-3hnb');
       await _tap(tester, 'Continue');
 
-      expect(find.text(JoinInvitationScreen.ownInvitationMessage), findsOneWidget);
+      expect(find.text(InvitationMessages.own), findsOneWidget);
       expect(h.repo.calls.where((String c) => c.startsWith('redeem')), isEmpty);
       expect(repo.rels['mine']!.protectedPersonUid, '');
       // Another code still goes through the normal redeem.
@@ -530,7 +565,7 @@ void main() {
       expect(repo.createdWatches, 0);
       // Falls back to the normal path (the rules refuse a guardian's own code).
       expect(h.repo.calls, <String>['redeem:$_code:alice']);
-      expect(find.text(JoinInvitationScreen.unavailableMessage), findsOneWidget);
+      expect(find.text(InvitationMessages.unavailable), findsOneWidget);
     });
 
     testWidgets('a network failure is not presented as an invalid code', (tester) async {
@@ -539,7 +574,7 @@ void main() {
       await tester.enterText(find.byType(TextField), _code);
       await _tap(tester, 'Continue');
       expect(find.textContaining('Couldn\'t check the code'), findsOneWidget);
-      expect(find.text(JoinInvitationScreen.unavailableMessage), findsNothing);
+      expect(find.text(InvitationMessages.unavailable), findsNothing);
     });
 
     testWidgets('a valid code leads to the review, showing who invited (from the relationship)',
@@ -550,9 +585,9 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.go);
       await tester.pumpAndSettle();
 
-      expect(find.text('Invitation to connect'), findsOneWidget);
+      expect(find.text('wants to be your guardian.'), findsOneWidget);
       expect(find.text('Alice Sharma'), findsOneWidget);
-      expect(find.text('alice@example.com'), findsOneWidget);
+      expect(find.text(breakableEmail('alice@example.com')), findsOneWidget);
       expect(find.text('wants to be your guardian.'), findsOneWidget);
       // Phase 13: location only by choice, on either side; nothing else.
       expect(find.text(InvitationReviewScreen.locationStatement), findsOneWidget);
@@ -571,9 +606,9 @@ void main() {
       await _tap(tester, 'Accept');
 
       expect(h.repo.calls, <String>['accept:rel-1:Bob Kumar']);
-      expect(find.byType(ProtectedHomeScreen), findsOneWidget);
-      expect(find.text('Alice Sharma'), findsOneWidget);
-      expect(find.text('Accepted'), findsOneWidget);
+      expect(find.byType(ProtectedHomePage), findsOneWidget);
+      expect(find.descendant(of: find.byType(ProtectedHomePage), matching: find.text('Alice Sharma')),
+          findsOneWidget);
       expect(h.users.requested, isEmpty);
     });
 
@@ -620,21 +655,21 @@ void main() {
     testWidgets('a received invitation appears on Home with a Review action', (tester) async {
       final _Repo repo = _Repo()..put(_rel());
       await _pump(tester, me: _bob, repo: repo);
-      expect(find.text('Invitation from Alice Sharma'), findsOneWidget);
+      expect(find.text(_receivedText), findsOneWidget);
       await _tap(tester, 'Review invitation');
-      expect(find.text('Invitation to connect'), findsOneWidget);
+      expect(find.text('wants to be your guardian.'), findsOneWidget);
     });
 
     testWidgets('pending is never a protected person, on either side', (tester) async {
       final _Repo repo = _Repo()..put(_rel());
       // B: the invitation card, not a connection.
       await _pump(tester, me: _bob, repo: repo);
-      expect(find.text('Invitation from Alice Sharma'), findsOneWidget);
+      expect(find.text(_receivedText), findsOneWidget);
       expect(find.byType(ProtectedPersonCard), findsNothing);
       expect(find.text('No one connected yet'), findsOneWidget);
       // A: still "Code used. Waiting for their answer.", not a protected person.
       await _pump(tester, me: _alice, repo: repo);
-      expect(find.text('Code used. Waiting for their answer.'), findsOneWidget);
+      expect(find.text('Waiting for your child to answer'), findsOneWidget);
       expect(find.byType(ProtectedPersonCard), findsNothing);
     });
 
@@ -650,14 +685,14 @@ void main() {
       await _pump(tester, me: _alice, repo: repo);
       expect(find.descendant(of: find.byType(ProtectedPersonCard), matching: find.text('Bob Kumar')),
           findsOneWidget);
-      expect(find.text('Code used. Waiting for their answer.'), findsNothing);
+      expect(find.text('Waiting for your child to answer'), findsNothing);
     });
 
     testWidgets('received invitations that fail to load say so, with Try again', (tester) async {
       final _Repo repo = _Repo()..pendingError = Exception('offline');
       await _pump(tester, me: _bob, repo: repo);
       expect(find.text(FamilyInvitationsPanel.receivedErrorMessage), findsOneWidget);
-      expect(find.textContaining('Invitation from'), findsNothing);
+      expect(find.text(_receivedText), findsNothing);
 
       repo
         ..pendingError = null
@@ -666,7 +701,7 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Try again'));
       await tester.pumpAndSettle();
       expect(find.text(FamilyInvitationsPanel.receivedErrorMessage), findsNothing);
-      expect(find.text('Invitation from Alice Sharma'), findsOneWidget);
+      expect(find.text(_receivedText), findsOneWidget);
     });
   });
 
@@ -694,7 +729,7 @@ void main() {
       // The explanation is announced (live region), as text.
       expect(
         tester
-            .getSemantics(find.text(JoinInvitationScreen.pendingMessage('Alice Sharma')))
+            .getSemantics(find.text(InvitationMessages.pending('Alice Sharma')))
             .getSemanticsData()
             .flagsCollection
             .isLiveRegion,
@@ -709,7 +744,7 @@ void main() {
       expect(focused(), isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(find.text('Invitation to connect'), findsOneWidget);
+      expect(find.text('wants to be your guardian.'), findsOneWidget);
       handle.dispose();
     });
 
@@ -729,10 +764,10 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('create: Tab reaches back, every type and Create; Enter creates', (tester) async {
+    testWidgets('create: Tab reaches back and every type; Enter creates', (tester) async {
       final _Harness h = await _pump(tester, me: _alice, at: '/family/invite');
       final List<String> order = <String>[];
-      for (int i = 0; i < 8; i++) {
+      for (int i = 0; i < 7; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
         final BuildContext c = FocusManager.instance.primaryFocus!.context!;
@@ -745,19 +780,19 @@ void main() {
         (c as Element).visitChildElements(find_);
         order.add(text ?? c.findAncestorWidgetOfExactType<Tooltip>()?.message ?? '?');
       }
-      expect(order, <String>['Back', 'Child', 'Parent', 'Spouse', 'Sibling', 'Friend', 'Other', 'Create invitation']);
+      expect(order, <String>['Back', 'Child', 'Parent', 'Spouse', 'Sibling', 'Friend', 'Other']);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(h.repo.calls, hasLength(1));
-      expect(find.text('Invitation created'), findsOneWidget);
+      expect(h.repo.calls, <String>['create:alice:other:Alice Sharma:alice@example.com']);
+      expect(find.text('Let them scan this'), findsOneWidget);
     });
 
-    testWidgets('type choices are announced as selectable, with one selected', (tester) async {
+    testWidgets('nothing is chosen for them: each type is a button', (tester) async {
       final SemanticsHandle handle = tester.ensureSemantics();
       await _pump(tester, me: _alice, at: '/family/invite');
-      expect(tester.getSemantics(find.text('Other')), isSemantics(isSelected: true));
-      expect(tester.getSemantics(find.text('Child')), isSemantics(isSelected: false));
+      expect(tester.getSemantics(_button('Other')), isSemantics(isButton: true));
+      expect(tester.getSemantics(_button('Child')), isSemantics(isButton: true));
       handle.dispose();
     });
 
@@ -781,7 +816,7 @@ void main() {
 
     testWidgets('Android back from a family screen returns to Home', (tester) async {
       await _pump(tester, me: _alice);
-      await _tap(tester, 'Add family member');
+      await _openCreate(tester);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byType(DashboardScreen), findsOneWidget);
@@ -792,9 +827,9 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       final _Repo repo = _Repo()..put(_rel(protectedPersonUid: ''));
       await _pump(tester, me: _alice, at: '/family/invite', repo: repo);
-      for (final String label in <String>['Child', 'Other', 'Create invitation']) {
+      for (final String label in <String>['Child', 'Other']) {
         expect(tester.getSize(find.ancestor(of: find.text(label), matching: find.byWidgetPredicate(
-                (Widget w) => w is ChoiceChip || w is ButtonStyleButton)).first).height,
+                (Widget w) => w is ButtonStyleButton)).first).height,
             greaterThanOrEqualTo(48), reason: label);
       }
       expect(tester.getSize(find.byType(BackButton)).height, greaterThanOrEqualTo(48));
@@ -825,8 +860,8 @@ void main() {
           await _tap(tester, 'Continue');
           expect(tester.takeException(), isNull);
           final String message = status == RelationshipStatus.pending
-              ? JoinInvitationScreen.pendingMessage(longName)
-              : JoinInvitationScreen.connectedMessage(longName);
+              ? InvitationMessages.pending(longName)
+              : InvitationMessages.connected(longName);
           _expectFull(tester, find.text(message));
           final String action = status == RelationshipStatus.pending ? 'Review invitation' : 'Open Guardian';
           await tester.ensureVisible(find.text(action));
@@ -837,11 +872,12 @@ void main() {
         final _Repo own = _Repo()
           ..put(_rel(id: 'mine', protectedPersonUid: '').copyWith(invitationId: InvitationCode.idFor(_code)));
         await _pump(tester, me: _alice, repo: own, width: w, height: 900, textScale: scale);
-        await _tap(tester, 'Have an invitation code?');
+        await _tap(tester, 'Add family');
+      await _tap(tester, 'Enter a code');
         await tester.enterText(find.byType(TextField), _code);
         await _tap(tester, 'Continue');
         expect(tester.takeException(), isNull);
-        _expectFull(tester, find.text(JoinInvitationScreen.ownInvitationMessage));
+        _expectFull(tester, find.text(InvitationMessages.own));
 
         final _Repo failing = _Repo()..pendingError = Exception('offline');
         await _pump(tester, me: _bob, repo: failing, width: w, height: 900, textScale: scale);
@@ -870,7 +906,7 @@ void main() {
         await _pump(tester, me: _alice, at: '/family/invite', repo: repo,
             width: w, height: 900, textScale: scale);
         expect(tester.takeException(), isNull);
-        await _tap(tester, 'Create invitation');
+        await _tap(tester, 'Other');
         expect(tester.takeException(), isNull);
         // The code is selectable text with no line limit.
         expect(tester.widget<SelectableText>(find.byType(SelectableText)).maxLines, isNull);
@@ -882,7 +918,7 @@ void main() {
             width: w, height: 900, textScale: scale);
         expect(tester.takeException(), isNull);
         _expectFull(tester, find.text(longName));
-        _expectFull(tester, find.text(longEmail));
+        _expectFull(tester, find.text(breakableEmail(longEmail)));
         await tester.ensureVisible(find.text('Decline'));
         await tester.pumpAndSettle();
         expect(find.text('Decline').hitTestable(), findsOneWidget);

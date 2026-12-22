@@ -13,10 +13,7 @@ class LocationPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const DashboardPageFrame(
-      child: SingleChildScrollView(
-        padding: DashboardLayout.scrollPadding,
-        child: FamilyLocationsList(),
-      ),
+      child: DashboardScrollView(child: FamilyLocationsList()),
     );
   }
 }

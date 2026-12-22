@@ -23,9 +23,8 @@ class InlineNotice extends StatelessWidget {
         vertical: AppSpacing.sm,
       ),
       decoration: BoxDecoration(
-        color: AppColors.surfaceContainer,
+        color: AppColors.surfaceContainerHigh,
         borderRadius: AppBorderRadius.control,
-        border: Border.all(color: AppColors.borderDefault),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,

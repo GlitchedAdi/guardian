@@ -1,199 +1,186 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../../core/theme/theme.dart';
 import '../../../../core/widgets/widgets.dart';
+import '../../../auth/models/app_user.dart';
+import '../../../auth/models/auth_role.dart';
 import '../../../auth/providers/auth_providers.dart';
+import '../../../background_alerts/background_alerts.dart';
+import '../../../background_alerts/presentation/background_alerts_setup.dart';
+import '../../../family/providers/family_providers.dart';
+import '../../../push/push.dart';
+import '../../../settings/presentation/edit_name_dialog.dart';
+import '../../../settings/presentation/privacy_screen.dart';
+import '../../../sharing/sharing.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Settings bottom sheet. Opened from the Halo (Guardian) and from the
-// Protected Person home screen.
-//
-// Order: who is signed in → app information → Logout. Information rows are
-// static (not buttons); only real actions are focusable. Features that don't
-// exist yet say so.
+// Settings, opened from the wheel on either home and from the account list.
+// Few, large rows in the order people need them: you, what you share, how
+// alerts reach you, reading about Guardian, leaving. Every row does something,
+// except the one line that says when alerts don't arrive.
 // ─────────────────────────────────────────────────────────────────────────────
 void showSettingsSheet(BuildContext context) {
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
-    builder: (context) => const _SettingsSheet(),
+    sheetAnimationStyle: AppMotion.reduced(context) ? AnimationStyle.noAnimation : null,
+    builder: (_) => const _SettingsSheet(),
   );
 }
 
-class _SettingsSheet extends ConsumerWidget {
+/// Shown under About. Matches pubspec.yaml.
+const String _version = '1.0.0';
+
+class _SettingsSheet extends ConsumerStatefulWidget {
   const _SettingsSheet();
 
-  Future<void> _handleLogout(BuildContext context, WidgetRef ref) async {
-    // Capture the messenger before popping the sheet
-    final messenger = ScaffoldMessenger.of(context);
-    final authController = ref.read(authControllerProvider.notifier);
+  @override
+  ConsumerState<_SettingsSheet> createState() => _SettingsSheetState();
+}
 
-    // Pop the sheet immediately to avoid a race condition when the router
-    // replaces the page stack on successful logout.
+class _SettingsSheetState extends ConsumerState<_SettingsSheet> {
+  /// Counts confirmed renames, for the pulse.
+  int _renamed = 0;
+
+  Future<void> _logout() async {
+    // Captured: neither outlives the sheet otherwise.
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    final ProviderContainer container = ProviderScope.containerOf(context, listen: false);
+
+    // Closed first, so it isn't on top when the router replaces the pages.
     Navigator.of(context).pop();
 
-    // Reuses the existing controller; logout() is guarded and never throws.
-    await authController.logout();
-
-    if (ref.read(authControllerProvider).hasError) {
+    // Guarded: never throws.
+    await container.read(authControllerProvider.notifier).logout();
+    if (container.read(authControllerProvider).hasError) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not log out. Please try again.')),
+        const SnackBar(content: Text('Couldn\'t log out. Try again.')),
       );
     }
   }
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final textTheme = context.textTheme;
-    final bottomPadding = MediaQuery.viewInsetsOf(context).bottom;
+  Future<void> _rename(AppUser me) async {
+    final bool saved = await showEditNameDialog(context, me);
+    if (saved && mounted) setState(() => _renamed++);
+  }
 
-    final displayName = ref.watch(currentUserDisplayNameProvider);
-    final email = ref.watch(currentAppUserProvider).value?.email;
-    final profileSubtitle = displayName ??
-        ((email != null && email.isNotEmpty) ? email : 'Signed in');
-    // The signed-in email as a second line, only when a name is shown above.
-    final String? profileEmail =
-        (displayName != null && email != null && email.isNotEmpty) ? email : null;
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme textTheme = context.textTheme;
+    final String? name = ref.watch(currentUserDisplayNameProvider);
+    final AppUser? me = ref.watch(currentAppUserProvider).value;
+    final String? email = (me?.email.isEmpty ?? true) ? null : me!.email;
+    // Administrators have an account list, not a family.
+    final bool hasFamily = me != null && me.role != AuthRole.admin;
 
     return SafeArea(
       child: Container(
-        margin: const EdgeInsets.all(AppSpacing.md),
-        padding: EdgeInsets.only(
-          top: AppSpacing.xs,
-          bottom: AppSpacing.xl + bottomPadding,
-        ),
-        decoration: BoxDecoration(
+        margin: const EdgeInsets.all(AppSpacing.xs),
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        decoration: const BoxDecoration(
           borderRadius: AppBorderRadius.sheet,
           color: AppColors.surface,
-          border: Border.all(color: AppColors.borderSubtle),
-          boxShadow: AppShadows.elevated,
         ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Drag handle (decorative; the Close button is the accessible
-              // way out, alongside drag, scrim tap, Back and Esc).
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(top: AppSpacing.xs),
-                  decoration: BoxDecoration(
-                    borderRadius: AppBorderRadius.pill,
-                    color: AppColors.borderDefault,
-                  ),
-                ),
-              ),
-
-              // Title + Close
-              Padding(
-                padding: const EdgeInsets.only(
-                  left: AppSpacing.xl,
-                  right: AppSpacing.xs,
-                  top: AppSpacing.xs,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: Text('Settings', style: textTheme.headlineSmall),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(48, 48),
-                        visualDensity: VisualDensity.standard,
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 24),
-                    ),
-                  ],
-                ),
-              ),
-
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
+        clipBehavior: Clip.antiAlias,
+        // 48dp controls on every platform.
+        child: Theme(
+          data: Theme.of(context).copyWith(visualDensity: VisualDensity.standard),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(
                     AppSpacing.xl,
                     AppSpacing.md,
-                    AppSpacing.xl,
-                    0,
+                    AppSpacing.sm,
+                    AppSpacing.xs,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // 1. Who is signed in
-                      const SectionHeader(title: 'Profile'),
-                      const SizedBox(height: AppSpacing.sm),
-                      _ProfileSummary(
-                        name: displayName,
-                        title: profileSubtitle,
-                        email: profileEmail,
-                      ),
-                      const SizedBox(height: AppSpacing.xl),
-
-                      // 2. App information (static)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.lg,
-                          vertical: AppSpacing.xs,
-                        ),
-                        decoration: const BoxDecoration(
-                          color: AppColors.surfaceContainer,
-                          borderRadius: AppBorderRadius.card,
-                        ),
-                        child: const Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _InfoRow(
-                              icon: Icons.notifications_outlined,
-                              label: 'Notifications',
-                              value: 'Not available yet',
-                            ),
-                            _InfoRow(
-                              icon: Icons.palette_outlined,
-                              label: 'Theme',
-                              value: 'Dark',
-                            ),
-                            _InfoRow(
-                              icon: Icons.privacy_tip_outlined,
-                              label: 'Privacy',
-                              value: 'Not available yet',
-                            ),
-                            _InfoRow(
-                              icon: Icons.info_outline_rounded,
-                              label: 'About',
-                              value: 'Guardian v1.0.0',
-                            ),
-                          ],
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text('Settings', style: textTheme.headlineMedium),
                         ),
                       ),
-
-                      // 3. Logout: session-ending, so set apart and in the
-                      // error colour (reserved for routine destructive
-                      // actions), but not the emergency red.
-                      const SizedBox(height: AppSpacing.xl),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.error,
-                          visualDensity: VisualDensity.standard,
-                        ),
-                        onPressed: () => _handleLogout(context, ref),
-                        icon: const Icon(Icons.logout_rounded, size: 20),
-                        label: const Text('Logout'),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                        style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 24),
                       ),
                     ],
                   ),
                 ),
-              ),
-            ],
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.xs, AppSpacing.md, AppSpacing.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        SuccessPulse(
+                          trigger: _renamed == 0 ? null : _renamed,
+                          borderRadius: AppBorderRadius.card,
+                          child: _Profile(
+                            name: name,
+                            email: email,
+                            onEdit: me == null ? null : () => _rename(me),
+                          ),
+                        ),
+                        if (hasFamily) ...<Widget>[
+                          const SizedBox(height: AppSpacing.sm),
+                          const _SharingRow(),
+                          const SizedBox(height: AppSpacing.sm),
+                          const _Alerts(),
+                        ],
+                        const SizedBox(height: AppSpacing.sm),
+                        _Group(
+                          children: <Widget>[
+                            _Row(
+                              icon: Icons.lock_outline_rounded,
+                              title: 'Privacy',
+                              detail: 'Who can see what, and for how long',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(builder: (_) => const PrivacyScreen()),
+                              ),
+                            ),
+                            _Row(
+                              icon: Icons.info_outline_rounded,
+                              title: 'About',
+                              detail: 'Version $_version and licences',
+                              onTap: () => showLicensePage(
+                                context: context,
+                                applicationName: 'Guardian',
+                                applicationVersion: _version,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        // Ends the session, so it stands apart, in the error
+                        // colour and never the emergency red.
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.error,
+                            minimumSize: const Size(0, 56),
+                          ),
+                          onPressed: _logout,
+                          icon: const Icon(Icons.logout_rounded, size: 22),
+                          label: const Text('Log out'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -201,91 +188,176 @@ class _SettingsSheet extends ConsumerWidget {
   }
 }
 
-/// Who is signed in. Static information, read as one summary.
-class _ProfileSummary extends StatelessWidget {
-  const _ProfileSummary({
-    required this.name,
-    required this.title,
-    required this.email,
-  });
+/// Who is signed in. The whole card changes the name.
+class _Profile extends StatelessWidget {
+  const _Profile({required this.name, required this.email, required this.onEdit});
 
   final String? name;
-  final String title;
   final String? email;
+
+  /// Null until the profile has loaded.
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = context.textTheme;
-
-    return MergeSemantics(
+    final TextTheme textTheme = context.textTheme;
+    final Widget content = Padding(
+      padding: const EdgeInsets.all(AppSpacing.md),
       child: Row(
-        // Top-aligned, like the identity rows on Home and Protected Person.
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          PersonAvatar(name: name, size: 40),
+        children: <Widget>[
+          PersonAvatar(name: name, size: 56),
           const SizedBox(width: AppSpacing.md),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: textTheme.titleMedium),
-                if (email != null)
-                  Text(
-                    email!,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
+              children: <Widget>[
+                Text(name ?? email ?? 'Signed in', style: textTheme.titleLarge),
+                if (name != null && email != null)
+                  Text(email!, style: textTheme.bodyLarge?.copyWith(color: AppColors.textSecondary)),
+                if (onEdit != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text('Edit name', style: textTheme.titleSmall?.copyWith(color: AppColors.primary)),
+                ],
               ],
             ),
           ),
         ],
       ),
     );
+    return _Group(
+      children: <Widget>[if (onEdit == null) MergeSemantics(child: content) else _Pressable(onTap: onEdit!, child: content)],
+    );
   }
 }
 
-/// A static label and value. Not focusable, not a button; wraps at large
-/// text instead of clipping.
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.icon, required this.label, required this.value});
+/// One tap from here to everything they share, and what that is right now.
+class _SharingRow extends ConsumerWidget {
+  const _SharingRow();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final bool protected = ref.watch(protectedByProvider).value?.isNotEmpty ?? false;
+    final bool protects = ref.watch(guardianRelationshipsProvider).value?.isNotEmpty ?? false;
+    final SharingNow sharing = ref.watch(sharingNowProvider);
+    final String detail = sharing.line ??
+        (protected
+            ? (sharing.loading ? 'Location and battery' : 'Nothing is shared')
+            : protects
+                ? 'Share where you are'
+                : 'What others can see');
+    return _Group(
+      children: <Widget>[
+        _Row(
+          icon: Icons.visibility_outlined,
+          title: 'Sharing',
+          detail: detail,
+          onTap: () => context.pushNamed('sharing'),
+        ),
+      ],
+    );
+  }
+}
+
+/// How alerts reach this device: the switch where Guardian can listen while
+/// closed, notifications where this build has them, or the plain limit.
+class _Alerts extends ConsumerWidget {
+  const _Alerts();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(backgroundAlertsProvider).value?.supported ?? false) {
+      return const BackgroundAlertsSettings();
+    }
+    final PushState push = ref.watch(pushStateProvider).value ?? PushState.unavailable;
+    return _Group(
+      children: <Widget>[
+        _Row(
+          icon: Icons.notifications_outlined,
+          title: 'Alerts',
+          detail: switch (push) {
+            PushState.on => 'On. They reach you when Guardian is closed.',
+            PushState.off => 'Off. They reach you only while Guardian is open. Turn on notifications.',
+            PushState.blocked => 'Off. Allow notifications for Guardian in your device settings.',
+            PushState.unavailable => 'They reach this device only while Guardian is open.',
+          },
+          onTap: push == PushState.off || push == PushState.blocked
+              ? () => ref.read(pushStateProvider.notifier).enable()
+              : null,
+        ),
+      ],
+    );
+  }
+}
+
+/// Rows that belong together, on one surface.
+class _Group extends StatelessWidget {
+  const _Group({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: AppColors.surfaceContainer,
+        borderRadius: AppBorderRadius.card,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+      );
+}
+
+/// A large row that goes somewhere, or, without [onTap], only says something.
+class _Row extends StatelessWidget {
+  const _Row({required this.icon, required this.title, required this.detail, this.onTap});
 
   final IconData icon;
-  final String label;
-  final String value;
+  final String title;
+  final String detail;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = context.textTheme;
-
-    return MergeSemantics(
+    final Widget content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 72),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(icon, size: 20, color: AppColors.textSecondary),
-            ),
+          children: <Widget>[
+            ExcludeSemantics(child: Icon(icon, size: 24)),
             const SizedBox(width: AppSpacing.md),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: textTheme.bodyLarge),
+                children: <Widget>[
+                  Text(title, style: context.textTheme.titleMedium),
                   Text(
-                    value,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: AppColors.textSecondary,
-                    ),
+                    detail,
+                    style: context.textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
                   ),
                 ],
               ),
             ),
+            if (onTap != null) const ExcludeSemantics(child: Icon(Icons.chevron_right_rounded, size: 24)),
           ],
         ),
       ),
     );
+    return onTap == null ? MergeSemantics(child: content) : _Pressable(onTap: onTap!, child: content);
   }
+}
+
+class _Pressable extends StatelessWidget {
+  const _Pressable({required this.onTap, required this.child});
+
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+        child: Semantics(
+          button: true,
+          child: FocusRing(
+            borderRadius: AppBorderRadius.card,
+            child: InkWell(borderRadius: AppBorderRadius.card, onTap: onTap, child: child),
+          ),
+        ),
+      );
 }

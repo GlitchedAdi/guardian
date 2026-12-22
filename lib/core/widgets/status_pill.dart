@@ -22,26 +22,22 @@ class StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (Color foreground, Color background, Color border) = switch (tone) {
+    final (Color foreground, Color background) = switch (tone) {
       StatusTone.neutral => (
           AppColors.textSecondary,
           AppColors.surfaceContainerHigh,
-          AppColors.borderSubtle,
         ),
       StatusTone.safe => (
           AppColors.safe,
           AppColors.safe.withValues(alpha: 0.12),
-          AppColors.safe.withValues(alpha: 0.30),
         ),
       StatusTone.caution => (
           AppColors.caution,
           AppColors.caution.withValues(alpha: 0.12),
-          AppColors.caution.withValues(alpha: 0.30),
         ),
       // Solid fill: red text on the dark surface would not reach 4.5:1.
       StatusTone.emergency => (
           AppColors.onEmergency,
-          AppColors.emergency,
           AppColors.emergency,
         ),
     };
@@ -54,7 +50,6 @@ class StatusPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: background,
         borderRadius: AppBorderRadius.pill,
-        border: Border.all(color: border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

@@ -47,22 +47,23 @@ Widget _themed(Widget child, {double textScale = 1.0, bool reduceMotion = false}
 }
 
 void main() {
+  // For every test here, so each also passes when run on its own.
+  setUpAll(() async {
+    // rootBundle only serves assets declared in pubspec.yaml, so these loads
+    // also prove the pubspec font configuration.
+    final FontLoader atkinson = FontLoader(AppTypography.fontFamily);
+    for (final String w in <String>['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      atkinson.addFont(rootBundle.load('$_atkinsonDir/AtkinsonHyperlegibleNext-$w.ttf'));
+    }
+    await atkinson.load();
+
+    final FontLoader roboto = FontLoader('Roboto')
+      ..addFont(rootBundle.load('assets/fonts/roboto/roboto-regular.ttf'));
+    await roboto.load();
+  });
+
   // ── Typography: the real bundled fonts through Flutter's text engine ──────
   group('Atkinson Hyperlegible Next (bundled)', () {
-    setUpAll(() async {
-      // rootBundle only serves assets declared in pubspec.yaml, so these loads
-      // also prove the pubspec font configuration.
-      final FontLoader atkinson = FontLoader(AppTypography.fontFamily);
-      for (final String w in <String>['Regular', 'Medium', 'SemiBold', 'Bold']) {
-        atkinson.addFont(rootBundle.load('$_atkinsonDir/AtkinsonHyperlegibleNext-$w.ttf'));
-      }
-      await atkinson.load();
-
-      final FontLoader roboto = FontLoader('Roboto')
-        ..addFont(rootBundle.load('assets/fonts/roboto/roboto-regular.ttf'));
-      await roboto.load();
-    });
-
     const TextStyle base = TextStyle(
       fontFamily: AppTypography.fontFamily,
       fontFamilyFallback: AppTypography.fontFamilyFallback,
@@ -165,6 +166,30 @@ void main() {
       );
     });
 
+    test('quiet buttons are readable and stand out from a card', () {
+      const Color fill = AppColors.surfaceContainerHighest;
+      expect(_contrast(AppColors.primary, fill), greaterThanOrEqualTo(4.5));
+      expect(_contrast(AppColors.textPrimary, fill), greaterThanOrEqualTo(4.5));
+      final ColorScheme scheme = AppTheme.dark().colorScheme;
+      expect(scheme.secondaryContainer, fill);
+      expect(scheme.onSecondaryContainer, AppColors.primary);
+    });
+
+    test('every person colour is readable and none is a status colour', () {
+      const List<Color> status = <Color>[
+        AppColors.safe, AppColors.caution, AppColors.error, AppColors.emergency,
+        AppColors.emergencyOnDark, AppColors.primary,
+      ];
+      for (final PersonTone tone in <PersonTone>[...AppColors.people, AppColors.personUnknown]) {
+        expect(_contrast(tone.ink, tone.fill), greaterThanOrEqualTo(4.5));
+        expect(status, isNot(contains(tone.fill)));
+      }
+      // The circle itself is visible on a card.
+      for (final PersonTone tone in AppColors.people) {
+        expect(_contrast(tone.fill, AppColors.surfaceContainerHigh), greaterThanOrEqualTo(3));
+      }
+    });
+
     test('emergency stays distinct from the interactive accent', () {
       expect(AppColors.emergency, isNot(AppColors.primary));
       expect(AppColors.focus, AppColors.primary);
@@ -183,12 +208,16 @@ void main() {
 
     test('approved roles', () {
       role(t.displaySmall, 40, FontWeight.w700); // Display
+      role(t.headlineLarge, 34, FontWeight.w700); // Hero name
+      role(t.headlineMedium, 28, FontWeight.w700); // Page title
       role(t.headlineSmall, 24, FontWeight.w700); // Title
-      role(t.titleMedium, 17, FontWeight.w600); // Heading
+      role(t.titleLarge, 22, FontWeight.w700); // Card name
+      role(t.titleMedium, 18, FontWeight.w600); // Heading
+      role(t.titleSmall, 16, FontWeight.w600); // Row title
       role(t.bodyLarge, 16, FontWeight.w400); // Body
       role(t.bodyMedium, 14, FontWeight.w400); // Small body
       role(t.labelLarge, 14, FontWeight.w600); // Label
-      role(t.bodySmall, 12, FontWeight.w500); // Caption
+      role(t.bodySmall, 13, FontWeight.w400); // Caption
     });
 
     test('nothing is smaller than 12px', () {
@@ -222,6 +251,7 @@ void main() {
       expect(AppMotion.standardExit.inMilliseconds, 154);
       expect(AppMotion.emphasized.inMilliseconds, 320);
       expect(AppMotion.emphasizedExit.inMilliseconds, 224);
+      expect(AppMotion.pulse.inMilliseconds, 400);
       expect(AppMotion.stagger.inMilliseconds, 40);
       expect(AppMotion.rise.inMilliseconds, 600);
       expect(AppMotion.enter, Curves.easeOutCubic);
@@ -336,10 +366,10 @@ void main() {
 
   // ── Shared components on the new tokens ───────────────────────────────────
   group('Shared components', () {
-    testWidgets('PageHeader title uses the Title role', (tester) async {
+    testWidgets('PageHeader title uses the Page title role', (tester) async {
       await tester.pumpWidget(_themed(const PageHeader(title: 'Alert', subtitle: 'Sub')));
       final Text title = tester.widget<Text>(find.text('Alert'));
-      expect(title.style!.fontSize, 24);
+      expect(title.style!.fontSize, 28);
       expect(title.style!.fontWeight, FontWeight.w700);
     });
 

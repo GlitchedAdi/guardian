@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,13 +16,13 @@ import 'package:guardian/features/dashboard/presentation/widgets/guardian_header
 import 'package:guardian/features/dashboard/presentation/widgets/protected_person_card.dart';
 import 'package:guardian/features/family/models/models.dart';
 import 'package:guardian/features/family/providers/family_providers.dart';
+import 'package:guardian/features/protected/presentation/pages/protected_home_page.dart';
 import 'package:guardian/features/protected/presentation/protected_home_screen.dart';
-
 
 import 'support/location_fakes.dart';
 
-// Phase 7: meaningful text (identity, status, date) wraps in full at large
-// text instead of being cut off with an ellipsis.
+// Meaningful text (identity, status, greeting) wraps in full at large text
+// instead of being cut off with an ellipsis.
 
 const String _guardianName = 'Arjun Venkataraman-Mehta';
 const String _guardianEmail = 'arjun.venkataraman.mehta@example.com';
@@ -107,21 +108,44 @@ void _expectFull(WidgetTester tester, Finder text) {
       reason: '${widget.data}');
 }
 
-Finder get _headerLine => find.descendant(
+/// The greeting keeps to one line by choosing shorter words, never by cutting.
+void _expectWholeLine(WidgetTester tester, Finder text) {
+  expect(text, findsOneWidget);
+  final RenderParagraph line = tester.renderObject<RenderParagraph>(text);
+  expect(line.didExceedMaxLines, isFalse, reason: '${tester.widget<Text>(text).data}');
+  expect(line.size.height, lessThan(2 * line.preferredLineHeight));
+}
+
+Finder get _greeting => find.descendant(
       of: find.byType(GuardianHeader),
-      matching: find.textContaining('Guardian ·'),
+      matching: find.textContaining(', Riya'),
     );
+
+/// On the protected person's home: their other pages stay mounted behind it.
+Finder _onProtectedHome(String text) =>
+    find.descendant(of: find.byType(ProtectedHomePage), matching: find.text(text));
 
 const List<(double, double)> _phones = <(double, double)>[(320, 640), (390, 844)];
 const List<double> _scales = <double>[1.6, 2.0];
 const List<double> _desktops = <double>[480, 1280, 1920];
 
 void main() {
+  // The app's own typeface: the square test font is about twice as wide, so
+  // it would say nothing about which lines really wrap.
+  setUpAll(() async {
+    final FontLoader atkinson = FontLoader(AppTypography.fontFamily);
+    for (final String weight in <String>['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      atkinson.addFont(rootBundle.load(
+          'assets/fonts/atkinson_hyperlegible_next/AtkinsonHyperlegibleNext-$weight.ttf'));
+    }
+    await atkinson.load();
+  });
+
   group('Home', () {
     for (final (double w, double h) in _phones) {
       for (final double scale in _scales) {
-        testWidgets('${w.toInt()}px ${scale}x: title, status and date shown in full',
-            (tester) async {
+        testWidgets('${w.toInt()}px ${scale}x: who, what they share and the greeting are shown '
+            'in full', (tester) async {
           _size(tester, w, h);
           await tester.pumpWidget(_app(const DashboardScreen(), textScale: scale));
           await tester.pumpAndSettle();
@@ -129,23 +153,21 @@ void main() {
           expect(tester.takeException(), isNull);
           _expectFull(tester, find.descendant(
               of: find.byType(ProtectedPersonCard), matching: find.text('Protected person')));
-          _expectFull(tester, find.text('Status unknown'));
-          _expectFull(tester, _headerLine);
+          _expectFull(tester, find.text(ProtectedPersonCard.sharingOffMessage));
+          _expectWholeLine(tester, _greeting);
         });
       }
     }
 
     for (final double w in _desktops) {
-      testWidgets('Windows ${w.toInt()}px: unchanged single line, no overflow', (tester) async {
+      testWidgets('Windows ${w.toInt()}px: the greeting stays on one line, no overflow',
+          (tester) async {
         _size(tester, w, 900);
         await tester.pumpWidget(_app(const DashboardScreen()));
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        _expectFull(tester, _headerLine);
-        // One line at 1.0x on every desktop width.
-        final RenderParagraph line = tester.renderObject<RenderParagraph>(_headerLine);
-        expect(line.size.height, lessThan(2 * line.preferredLineHeight));
+        _expectWholeLine(tester, _greeting);
       });
     }
   });
@@ -153,76 +175,36 @@ void main() {
   group('Protected Person', () {
     for (final (double w, double h) in _phones) {
       for (final double scale in _scales) {
-        testWidgets('${w.toInt()}px ${scale}x: the guardian\'s name, email, status '
-            'and the date are shown in full', (tester) async {
+        testWidgets('${w.toInt()}px ${scale}x: the guardian\'s name, email and the greeting '
+            'are shown in full', (tester) async {
           _size(tester, w, h);
           await tester.pumpWidget(_app(const ProtectedHomeScreen(), textScale: scale));
           await tester.pumpAndSettle();
 
           expect(tester.takeException(), isNull);
-          _expectFull(tester, find.text(_guardianName));
-          _expectFull(tester, find.text(_guardianEmail));
-          _expectFull(tester, find.text('Accepted'));
-          _expectFull(tester, _headerLine);
+          _expectFull(tester, _onProtectedHome(_guardianName));
+          _expectWholeLine(tester, _greeting);
+
+          await tester.ensureVisible(_onProtectedHome(_guardianName));
+          await tester.pumpAndSettle();
+          await tester.tap(_onProtectedHome(_guardianName));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          _expectFull(tester, _onProtectedHome(_guardianEmail));
         });
       }
     }
 
     for (final double w in _desktops) {
-      testWidgets('Windows ${w.toInt()}px: no overflow, name on one line', (tester) async {
+      testWidgets('Windows ${w.toInt()}px: no overflow, name shown in full', (tester) async {
         _size(tester, w, 900);
         await tester.pumpWidget(_app(const ProtectedHomeScreen()));
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        _expectFull(tester, find.text(_guardianName));
+        _expectFull(tester, _onProtectedHome(_guardianName));
       });
     }
-
-    testWidgets('Settings button is announced once, as a button, not as an image',
-        (tester) async {
-      final SemanticsHandle handle = tester.ensureSemantics();
-      _size(tester, 390, 844);
-      await tester.pumpWidget(_app(const ProtectedHomeScreen()));
-      await tester.pumpAndSettle();
-
-      final Finder button = find.ancestor(
-        of: find.byTooltip('Settings'),
-        matching: find.byType(IconButton),
-      );
-      // Named once, by its tooltip; the glyph adds no image node or label.
-      expect(tester.getSemantics(button),
-          isSemantics(tooltip: 'Settings', label: '', isButton: true, isImage: false));
-      handle.dispose();
-    });
-  });
-
-  group('Shared header', () {
-    for (final double scale in <double>[1.0, 1.6, 2.0]) {
-      testWidgets('${scale}x: the shield sits on the first line of the brand text',
-          (tester) async {
-        _size(tester, 320, 640);
-        await tester.pumpWidget(_app(const DashboardScreen(), textScale: scale));
-        await tester.pumpAndSettle();
-
-        final RenderParagraph line = tester.renderObject<RenderParagraph>(_headerLine);
-        final Rect text = tester.getRect(_headerLine);
-        final Rect shield = tester.getRect(find.descendant(
-          of: find.byType(GuardianHeader),
-          matching: find.byType(ExcludeSemantics),
-        ).first);
-        expect(shield.center.dy, closeTo(text.top + line.preferredLineHeight / 2, 1.5));
-      });
-    }
-
-    testWidgets('the month and day never split across lines', (tester) async {
-      _size(tester, 390, 844);
-      await tester.pumpWidget(_app(const DashboardScreen()));
-      await tester.pumpAndSettle();
-
-      final String data = tester.widget<Text>(_headerLine).data!;
-      expect(data, matches(RegExp(r'[A-Z][a-z]{2} \d{1,2}$')));
-    });
   });
 
   group('Settings', () {

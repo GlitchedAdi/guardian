@@ -6,7 +6,8 @@ import 'guardian_button.dart';
 /// Honest "nothing here" or "not available yet" state.
 ///
 /// Only pass an action when the action really exists. [compact] renders a
-/// left-aligned row for use inside a section instead of a centred block.
+/// left-aligned row for use inside a section instead of a centred block, with
+/// its action full width below.
 ///
 /// [glyph] replaces [icon] when the state is a Guardian concept, e.g.
 /// `GuardianShield()` for "no one connected yet". It takes the icon's size and
@@ -42,12 +43,12 @@ class EmptyState extends StatelessWidget {
     final textTheme = context.textTheme;
     final Widget messageText = Text(
       message ?? '',
-      style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
+      style: (compact ? textTheme.bodyMedium : textTheme.bodyLarge)?.copyWith(color: AppColors.textSecondary),
       textAlign: compact ? TextAlign.start : TextAlign.center,
     );
 
     if (compact) {
-      return MergeSemantics(
+      final Widget words = MergeSemantics(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
           child: Row(
@@ -71,6 +72,21 @@ class EmptyState extends StatelessWidget {
           ),
         ),
       );
+      if (actionLabel == null || onAction == null) return words;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          words,
+          const SizedBox(height: AppSpacing.md),
+          GuardianButton(
+            label: actionLabel!,
+            onPressed: onAction,
+            variant: GuardianButtonVariant.tonal,
+            size: GuardianButtonSize.large,
+            expanded: true,
+          ),
+        ],
+      );
     }
 
     return Padding(
@@ -84,7 +100,7 @@ class EmptyState extends StatelessWidget {
             AppSpacing.md.vSpace,
             Text(
               title,
-              style: textTheme.titleMedium,
+              style: textTheme.titleLarge,
               textAlign: TextAlign.center,
             ),
             if (message != null) ...<Widget>[

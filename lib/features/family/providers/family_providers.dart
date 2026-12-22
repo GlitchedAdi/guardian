@@ -69,6 +69,19 @@ final myGuardianRelationshipProvider =
       .map((list) => list.isNotEmpty ? list.first : null);
 });
 
+/// Every guardian the current user is connected to. Most people have one
+/// (see [myGuardianRelationshipProvider]); an alert must reach all of them.
+final myGuardiansProvider = StreamProvider<List<GuardianRelationship>>((ref) async* {
+  final user = await ref.watch(currentAppUserProvider.future);
+  if (user == null) {
+    yield <GuardianRelationship>[];
+    return;
+  }
+  yield* ref
+      .watch(relationshipRepositoryProvider)
+      .getRelationshipsForProtectedPerson(user.uid);
+});
+
 /// Pending code invitations the current user created as a guardian.
 final createdInvitationsProvider =
     StreamProvider<List<GuardianRelationship>>((ref) async* {

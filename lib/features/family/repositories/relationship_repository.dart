@@ -32,6 +32,9 @@ abstract class RelationshipRepository {
   /// acceptedAt and updatedAt are set by the server (see RelationshipService).
   Future<void> updateRelationshipStatus(String id, RelationshipStatus status);
 
+  /// Ends an accepted connection and deletes what is still shared through it.
+  Future<void> endConnection(String id);
+
   /// Sets the signed-in guardian's own identity on a relationship. Only the
   /// guardian may (enforced by the Firestore rules).
   Future<void> updateGuardianIdentity(

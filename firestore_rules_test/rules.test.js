@@ -24,6 +24,10 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  deleteField,
+  disableNetwork,
+  enableNetwork,
+  onSnapshot,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -1247,6 +1251,146 @@ describe('location: seeded families', () => {
         fix({ recordedAt: Timestamp.now() })));
       await assertFails(getDoc(loc(db(ALICE), 'accepted1', 'protectedPerson')));
       await assertFails(getDoc(loc(db(BOB), 'accepted1', 'protectedPerson')));
+    });
+  });
+
+  describe('protected person: pausing', () => {
+    const ref = (uid = BOB, id = 'accepted1') => loc(db(uid), id, 'protectedPerson');
+    const pause = () => ({ pausedAt: serverTimestamp() });
+    const resume = () => ({ pausedAt: deleteField() });
+    const sharing = () => ({ enabledAt: PAST, ...STORED() });
+
+    it('keeps the location unchanged, and the guardian sees when', async () => {
+      const stored = sharing();
+      await seedLocation('accepted1', 'protectedPerson', stored);
+      const before = Date.now();
+      await assertSucceeds(updateDoc(ref(), pause()));
+      const { pausedAt, ...rest } = (await getDoc(ref(ALICE))).data();
+      assert.ok(Math.abs(pausedAt.toMillis() - before) < 30 * 1000);
+      assert.deepEqual(rest, stored);
+    });
+
+    it('works before the first location too', async () => {
+      await setDoc(ref(), consent());
+      await assertSucceeds(updateDoc(ref(), pause()));
+    });
+
+    it('no location is accepted while paused, with or without resuming in the same write', async () => {
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      await assertFails(updateDoc(ref(), fix()));
+      await assertFails(updateDoc(ref(), { ...fix(), ...resume() }));
+      await assertFails(updateDoc(ref(), { ...fix(), ...pause() }));
+      assert.equal((await getDoc(ref())).data().latitude, 1);
+    });
+
+    it('resuming clears it, and locations are accepted again', async () => {
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      await assertSucceeds(updateDoc(ref(), resume()));
+      assert.equal('pausedAt' in (await getDoc(ref(ALICE))).data(), false);
+      await assertSucceeds(updateDoc(ref(), fix()));
+      // Resuming what isn't paused changes nothing.
+      await assertSucceeds(updateDoc(ref(), resume()));
+    });
+
+    it('only at the server\'s time, and it can\'t be moved', async () => {
+      await seedLocation('accepted1', 'protectedPerson', sharing());
+      for (const pausedAt of [PAST, FUTURE, Timestamp.now(), 'now', true, null]) {
+        await assertFails(updateDoc(ref(), { pausedAt }), String(pausedAt));
+      }
+      await assertSucceeds(updateDoc(ref(), pause()));
+      await assertFails(updateDoc(ref(), pause()));
+      await assertFails(updateDoc(ref(), { pausedAt: PAST }));
+    });
+
+    it('nothing else changes with it, pausing or resuming', async () => {
+      const others = [
+        { latitude: 5 }, { longitude: 5 }, { accuracy: 1 }, { recordedAt: Timestamp.now() },
+        { updatedAt: serverTimestamp() }, { enabledAt: serverTimestamp() },
+        { latitude: deleteField() }, { reason: 'x' },
+      ];
+      await seedLocation('accepted1', 'protectedPerson', sharing());
+      await assertFails(updateDoc(ref(), { ...fix(), ...pause() }));
+      for (const other of others) {
+        await assertFails(updateDoc(ref(), { ...pause(), ...other }), Object.keys(other)[0]);
+      }
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      for (const other of others) {
+        await assertFails(updateDoc(ref(), { ...resume(), ...other }), Object.keys(other)[0]);
+      }
+    });
+
+    it('chosen offline: shown without a time until the server has it, after the last location', async () => {
+      await seedLocation('accepted1', 'protectedPerson', sharing());
+      const bob = db(BOB);
+      const mine = loc(bob, 'accepted1', 'protectedPerson');
+      const seen = [];
+      const stop = onSnapshot(mine, { includeMetadataChanges: true },
+        (s) => seen.push({ pending: s.metadata.hasPendingWrites, ...s.data() }));
+      await getDoc(mine);
+      await disableNetwork(bob);
+      const queued = [updateDoc(mine, fix()), updateDoc(mine, pause())];
+      await new Promise((done) => setTimeout(done, 200));
+      const local = seen.at(-1);
+      assert.equal(local.pending, true);
+      assert.ok('pausedAt' in local && local.pausedAt === null, 'known at once, not yet confirmed');
+      assert.equal('pausedAt' in (await getDoc(ref(ALICE))).data(), false);
+
+      await enableNetwork(bob);
+      await Promise.all(queued);
+      stop();
+      const stored = (await getDoc(ref(ALICE))).data();
+      assert.equal(stored.latitude, 12.9716);
+      assert.ok(stored.pausedAt);
+    });
+
+    it('nobody else pauses or resumes it', async () => {
+      await seedLocation('accepted1', 'protectedPerson', sharing());
+      for (const uid of [ALICE, EVE, ADMIN]) await assertFails(updateDoc(ref(uid), pause()), uid);
+      await assertFails(updateDoc(loc(anon(), 'accepted1', 'protectedPerson'), pause()));
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      for (const uid of [ALICE, EVE, ADMIN]) await assertFails(updateDoc(ref(uid), resume()), uid);
+    });
+
+    it('not without sharing first, nor as part of turning it on', async () => {
+      await assertFails(updateDoc(ref(), pause()));
+      await assertFails(setDoc(ref(), pause()));
+      await assertFails(setDoc(ref(), { ...consent(), ...pause() }));
+    });
+
+    it('a guardian\'s location never carries a pause', async () => {
+      const mine = loc(db(ALICE), 'accepted1', 'guardian');
+      await assertFails(setDoc(mine, { ...fix(), ...pause() }));
+      await seedLocation('accepted1', 'guardian', STORED());
+      await assertFails(updateDoc(mine, pause()));
+      await assertFails(updateDoc(mine, { ...fix(), ...pause() }));
+      await assertFails(setDoc(mine, { ...fix(), ...pause() }));
+      await assertFails(updateDoc(loc(db(BOB), 'accepted1', 'guardian'), pause()));
+    });
+
+    for (const id of ['pending1', 'rejected1', 'cancelled1', 'removed1']) {
+      it(`refused for a ${id.replace('1', '')} relationship`, async () => {
+        await seedLocation(id, 'protectedPerson', sharing());
+        await assertFails(updateDoc(ref(BOB, id), pause()));
+        await seedLocation(id, 'protectedPerson', { ...sharing(), pausedAt: PAST });
+        await assertFails(updateDoc(ref(BOB, id), resume()));
+      });
+    }
+
+    it('a paused location can be removed, then shared afresh', async () => {
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      await assertFails(deleteDoc(ref(ALICE)));
+      await assertSucceeds(deleteDoc(ref()));
+      await assertSucceeds(setDoc(ref(), consent()));
+    });
+
+    it('ending the connection must still remove a paused location', async () => {
+      await seedLocation('accepted1', 'protectedPerson', { ...sharing(), pausedAt: PAST });
+      await assertFails(closeRelationship(db(ALICE), 'accepted1', { parties: ['guardian'] }));
+      await assertSucceeds(closeRelationship(db(ALICE), 'accepted1'));
+      await env.withSecurityRulesDisabled(async (context) => {
+        const left = await getDoc(loc(context.firestore(), 'accepted1', 'protectedPerson'));
+        assert.equal(left.exists(), false);
+      });
     });
   });
 

@@ -14,7 +14,10 @@ import 'package:guardian/features/auth/services/firestore_user_service.dart';
 import 'package:guardian/features/dashboard/presentation/dashboard_screen.dart';
 import 'package:guardian/features/dashboard/presentation/widgets/protected_person_card.dart';
 import 'package:guardian/features/family/models/models.dart';
+import 'package:guardian/features/family/presentation/connection_screen.dart';
+import 'package:guardian/features/family/presentation/family_page.dart';
 import 'package:guardian/features/family/providers/family_providers.dart';
+import 'package:guardian/features/protected/presentation/pages/protected_home_page.dart';
 import 'package:guardian/features/protected/presentation/protected_home_screen.dart';
 
 import 'support/location_fakes.dart';
@@ -113,6 +116,8 @@ Widget _app(
         currentAppUserProvider.overrideWith((ref) async => _me),
         guardianRelationshipsProvider.overrideWith((ref) => Stream.value(guardianSide)),
         myGuardianRelationshipProvider.overrideWith((ref) => Stream.value(protectedSide)),
+        relationshipByIdProvider
+            .overrideWith((ref, String id) => Stream.value(guardianSide.firstOrNull ?? protectedSide)),
       ],
       child: MaterialApp(
         theme: AppTheme.dark(),
@@ -137,6 +142,17 @@ void _expectFull(WidgetTester tester, Finder text) {
   expect(widget.maxLines, isNull);
   expect(widget.overflow, isNot(TextOverflow.ellipsis));
   expect(tester.renderObject<RenderParagraph>(text).didExceedMaxLines, isFalse);
+}
+
+/// On the protected home itself: the wheel keeps its other pages mounted too.
+Finder _home(Finder f) => find.descendant(of: find.byType(ProtectedHomePage), matching: f);
+
+/// Opens the card about [name], where the rest about them is.
+Future<void> _open(WidgetTester tester, Finder name) async {
+  await tester.ensureVisible(name);
+  await tester.pumpAndSettle();
+  await tester.tap(name);
+  await tester.pumpAndSettle();
 }
 
 const String _longName = 'Anantharaman Venkatasubramanian-Krishnamoorthy';
@@ -269,8 +285,9 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      expect(find.text('Arjun'), findsOneWidget);
-      expect(find.text('arjun@example.com'), findsOneWidget);
+      expect(_home(find.text('Arjun')), findsOneWidget);
+      await _open(tester, _home(find.text('Arjun')));
+      expect(_home(find.text('arjun@example.com')), findsOneWidget);
       expect(find.text('FROM PROFILE'), findsNothing);
       expect(users.requested, isEmpty, reason: 'users/{uid} must never be read');
     });
@@ -284,7 +301,7 @@ void main() {
         protectedSide: _protectedSide(guardianEmail: 'arjun@example.com'),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('arjun@example.com'), findsOneWidget);
+      expect(_home(find.text('arjun@example.com')), findsOneWidget);
       expect(users.requested, isEmpty);
     });
 
@@ -298,9 +315,7 @@ void main() {
         protectedSide: _protectedSide(),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Your guardian'), findsOneWidget);
-      expect(find.text('Accepted'), findsOneWidget);
-      expect(find.text('Connected since Mar 2, 2026'), findsOneWidget);
+      expect(_home(find.text('Your guardian')), findsOneWidget);
       expect(users.requested, isEmpty);
     });
 
@@ -312,6 +327,7 @@ void main() {
         protectedSide: _protectedSide(guardianName: 'Arjun', guardianEmail: 'arjun@example.com'),
       ));
       await tester.pumpAndSettle();
+      await _open(tester, _home(find.text('Arjun')));
       for (final String leak in <String>['Admin', 'admin', 'Online', 'Offline', 'Last seen', '2020']) {
         expect(find.textContaining(leak), findsNothing, reason: leak);
       }
@@ -331,8 +347,45 @@ void main() {
         ));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        _expectFull(tester, find.text(_longName));
-        _expectFull(tester, find.text(_longEmail));
+        _expectFull(tester, _home(find.text(_longName)));
+        await _open(tester, _home(find.text(_longName)));
+        expect(tester.takeException(), isNull);
+        _expectFull(tester, _home(find.text(_longEmail)));
+      });
+    }
+  });
+
+  // ── Connection page: what the relationship is, and since when ─────────────
+  group('Connection page', () {
+    for (final (String what, GuardianRelationship r, String who, List<String> details)
+        in <(String, GuardianRelationship, String, List<String>)>[
+      ('a named child', _guardianSide(protectedName: 'Riya Sharma'), 'Riya Sharma',
+          <String>['Your child', 'You\'ve looked out for them since Mar 2, 2026']),
+      ('role "other"', _guardianSide(protectedName: 'Riya', role: RelationshipRole.other), 'Riya',
+          <String>['You\'ve looked out for them since Mar 2, 2026']),
+      ('no shared name', _guardianSide(), 'Child',
+          <String>['You\'ve looked out for them since Mar 2, 2026']),
+      ('a guardian', _protectedSide(guardianName: 'Arjun'), 'Arjun',
+          <String>['Your guardian since Mar 2, 2026']),
+      ('an older guardian without identity', _protectedSide(), 'Your guardian',
+          <String>['Your guardian since Mar 2, 2026']),
+    ]) {
+      testWidgets(what, (tester) async {
+        _size(tester, 390, 1000);
+        final _NoProfileReads users = _NoProfileReads();
+        final bool guards = r.guardianUid == 'me';
+        await tester.pumpWidget(_app(
+          const ConnectionScreen(relationshipId: 'r1'),
+          users: users,
+          guardianSide: <GuardianRelationship>[if (guards) r],
+          protectedSide: guards ? null : r,
+        ));
+        await tester.pumpAndSettle();
+        final PersonHeading heading = tester.widget(find.byType(PersonHeading));
+        expect(heading.name, who);
+        expect(heading.details, details);
+        expect(find.text(details.last), findsOneWidget);
+        expect(users.requested, isEmpty);
       });
     }
   });
@@ -341,7 +394,7 @@ void main() {
   group('Guardian Home', () {
     Finder card() => find.byType(ProtectedPersonCard);
 
-    testWidgets('the shared name is the "who"; relationship and date follow',
+    testWidgets('the shared name is the "who", with what is known about them',
         (tester) async {
       _size(tester, 390, 1000);
       final _NoProfileReads users = _NoProfileReads();
@@ -353,17 +406,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.descendant(of: card(), matching: find.text('Riya Sharma')), findsOneWidget);
-      expect(find.text('Child · Connected since Mar 2, 2026'), findsOneWidget);
       // The avatar shows the name's initial.
       expect(find.descendant(of: card(), matching: find.text('R')), findsOneWidget);
-      // Honest unknowns stay.
-      expect(find.text('Status unknown'), findsOneWidget);
       // Phase 13: their location sharing is known (off), so it says so.
-      expect(find.text(ProtectedPersonCard.sharingOffMessage), findsOneWidget);
+      expect(find.descendant(of: card(), matching: find.text(ProtectedPersonCard.sharingOffMessage)),
+          findsOneWidget);
       expect(users.requested, isEmpty, reason: 'users/{protectedPersonUid} is never read');
     });
 
-    testWidgets('a name with role "other" shows just the date as detail', (tester) async {
+    testWidgets('a name with role "other": no invented relationship', (tester) async {
       _size(tester, 390, 1000);
       await tester.pumpWidget(_app(
         const DashboardScreen(),
@@ -374,7 +425,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.descendant(of: card(), matching: find.text('Riya')), findsOneWidget);
-      expect(find.text('Connected since Mar 2, 2026'), findsOneWidget);
+      await _open(tester, find.descendant(of: card(), matching: find.text('Riya')));
       expect(find.text('Protected person'), findsNothing);
     });
 
@@ -389,7 +440,6 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.descendant(of: card(), matching: find.text('Child')), findsOneWidget);
-      expect(find.text('Connected since Mar 2, 2026'), findsOneWidget);
       expect(users.requested, isEmpty);
     });
 
@@ -412,6 +462,8 @@ void main() {
         guardianSide: <GuardianRelationship>[_guardianSide(protectedName: 'Riya Sharma')],
       ));
       await tester.pumpAndSettle();
+      // Opened, so everything the card can say is on it.
+      await _open(tester, find.descendant(of: card(), matching: find.text('Riya Sharma')));
       expect(find.descendant(of: card(), matching: find.textContaining('@')), findsNothing);
       for (final String fake in <String>['Online', 'Safe', 'Last seen', 'min ago', '%']) {
         expect(find.descendant(of: card(), matching: find.textContaining(fake)), findsNothing,
@@ -431,9 +483,9 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
-      final String label = tester.getSemantics(card()).label;
+      final String label = tester.getSemantics(find.descendant(of: card(), matching: find.text('Riya Sharma'))).label;
       final List<int> order = <String>[
-        'Riya Sharma', 'Child · Connected since Mar 2, 2026', 'Status unknown',
+        'Riya Sharma', ProtectedPersonCard.sharingOffMessage,
       ].map(label.indexOf).toList();
       expect(order.every((int i) => i >= 0), isTrue, reason: label);
       expect(order, List<int>.of(order)..sort(), reason: label);
@@ -454,7 +506,7 @@ void main() {
         ));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        _expectFull(tester, find.text(_longName));
+        _expectFull(tester, find.descendant(of: card(), matching: find.text(_longName)));
       });
     }
   });

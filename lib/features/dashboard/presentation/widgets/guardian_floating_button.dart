@@ -1,163 +1,209 @@
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../core/widgets/guardian_icon.dart';
 import '../../../../core/theme/theme.dart';
+import '../../../../core/widgets/guardian_icon.dart';
+import 'dashboard_page_frame.dart';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// GuardianFloatingButton — Primary navigation control.
-// 76dp disc with shield asset. Short tap → Home. 1-second long-press → Wheel.
-// ─────────────────────────────────────────────────────────────────────────────
+/// The docked navigation button. It shows where the person is; a tap opens the
+/// wheel, and a hold (or a swipe that starts on it) turns the wheel in the
+/// same motion.
 class GuardianFloatingButton extends StatefulWidget {
   const GuardianFloatingButton({
     super.key,
     required this.outlineAsset,
     required this.filledAsset,
     required this.onTap,
-    required this.onLongPressStart,
-    required this.onLongPressMoveUpdate,
-    required this.onLongPressEnd,
+    required this.onHoldStart,
+    required this.onHoldMove,
+    required this.onHoldEnd,
+    this.unread = 0,
   });
 
   final String outlineAsset;
   final String filledAsset;
   final VoidCallback onTap;
-  final VoidCallback onLongPressStart;
-  final ValueChanged<double> onLongPressMoveUpdate;
-  final VoidCallback onLongPressEnd;
+
+  final VoidCallback onHoldStart;
+
+  /// Travel since the last call, in logical pixels.
+  final ValueChanged<Offset> onHoldMove;
+  final VoidCallback onHoldEnd;
+
+  /// New messages, wherever the person is.
+  final int unread;
+
+  /// Long enough to tell a hold from a quick tap, short enough not to wait for.
+  static const Duration holdDelay = Duration(milliseconds: 180);
+
+  static const double discSize = 70;
 
   @override
   State<GuardianFloatingButton> createState() => _GuardianFloatingButtonState();
 }
 
-class _GuardianFloatingButtonState extends State<GuardianFloatingButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pressController;
-  late final Animation<double> _scaleAnim;
-  bool _isLongPressing = false;
+class _GuardianFloatingButtonState extends State<GuardianFloatingButton> {
+  bool _pressed = false;
+  Offset _last = Offset.zero;
 
-  static const double _buttonSize = 76.0;
-  static const double _discSize = 70.0;
-  static const double _shieldSize = 34.0;
+  static const double _glyphSize = 34;
 
-  static const Duration _pressIn = Duration(milliseconds: 140);
-  static const Duration _pressOut = Duration(milliseconds: 260);
-  static const Duration _glowChange = Duration(milliseconds: 300);
-
-  @override
-  void initState() {
-    super.initState();
-    _pressController = AnimationController(
-      vsync: this,
-      duration: _pressIn,
-      reverseDuration: _pressOut,
-    );
-    _scaleAnim = Tween<double>(begin: 1.0, end: 0.91).animate(
-      CurvedAnimation(parent: _pressController, curve: Curves.easeInOut),
-    );
+  void _press(bool pressed) {
+    if (pressed != _pressed) setState(() => _pressed = pressed);
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // Reduced motion: press feedback and the glow change are instant. The
-    // gestures themselves are unchanged.
-    _pressController
-      ..duration = AppMotion.of(context, _pressIn)
-      ..reverseDuration = AppMotion.of(context, _pressOut);
-  }
-
-  @override
-  void dispose() {
-    _pressController.dispose();
-    super.dispose();
-  }
-
-  void _onTapDown(TapDownDetails _) => _pressController.forward();
-  void _onTapUp(TapUpDetails _) => _pressController.reverse();
-  void _onTapCancel() => _pressController.reverse();
-
-  void _onLongPressStart(LongPressStartDetails _) {
-    setState(() => _isLongPressing = true);
+  void _onHoldStart() {
+    _last = Offset.zero;
+    _press(false);
     HapticFeedback.mediumImpact();
-    // Reversing the press scale slightly so it grows back a bit during Halo mode
-    _pressController.reverse();
-    widget.onLongPressStart();
-    _lastDragX = 0.0; // Reset tracking
-  }
-
-  double _lastDragX = 0.0;
-
-  void _onLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
-    if (_isLongPressing) {
-      final currentX = details.localOffsetFromOrigin.dx;
-      final deltaX = currentX - _lastDragX;
-      _lastDragX = currentX;
-      widget.onLongPressMoveUpdate(deltaX);
-    }
-  }
-
-  void _onLongPressEnd(LongPressEndDetails _) {
-    if (_isLongPressing) {
-      setState(() => _isLongPressing = false);
-      widget.onLongPressEnd();
-    }
+    widget.onHoldStart();
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-
-    return GestureDetector(
-      onTapDown: _onTapDown,
-      onTapUp: _onTapUp,
-      onTapCancel: _onTapCancel,
-      onTap: widget.onTap,
-      onLongPressStart: _onLongPressStart,
-      onLongPressMoveUpdate: _onLongPressMoveUpdate,
-      onLongPressEnd: _onLongPressEnd,
-      child: ScaleTransition(
-        scale: _scaleAnim,
-        child: SizedBox(
-          width: _buttonSize + 16,
-          height: _buttonSize + 16,
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: <Type, GestureRecognizerFactory>{
+        TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+          TapGestureRecognizer.new,
+          (TapGestureRecognizer r) => r
+            ..onTapDown = ((_) => _press(true))
+            ..onTapUp = ((_) => _press(false))
+            ..onTapCancel = (() => _press(false))
+            ..onTap = widget.onTap,
+        ),
+        LongPressGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+          () => LongPressGestureRecognizer(duration: GuardianFloatingButton.holdDelay),
+          (LongPressGestureRecognizer r) => r
+            ..onLongPressStart = ((_) => _onHoldStart())
+            ..onLongPressMoveUpdate = (LongPressMoveUpdateDetails d) {
+              widget.onHoldMove(d.localOffsetFromOrigin - _last);
+              _last = d.localOffsetFromOrigin;
+            }
+            ..onLongPressEnd = ((_) => widget.onHoldEnd()),
+        ),
+        // A thumb that sets off before the hold is up still turns the wheel.
+        PanGestureRecognizer: GestureRecognizerFactoryWithHandlers<PanGestureRecognizer>(
+          PanGestureRecognizer.new,
+          (PanGestureRecognizer r) => r
+            ..dragStartBehavior = DragStartBehavior.down
+            ..onStart = ((_) => _onHoldStart())
+            ..onUpdate = ((DragUpdateDetails d) => widget.onHoldMove(d.delta))
+            ..onEnd = ((_) => widget.onHoldEnd()),
+        ),
+      },
+      child: AnimatedScale(
+        scale: _pressed ? 0.93 : 1,
+        duration: AppMotion.of(context, AppMotion.micro),
+        curve: AppMotion.enter,
+        child: SizedBox.square(
+          dimension: DashboardLayout.floatingButtonSize,
           child: Stack(
             alignment: Alignment.center,
-            children: [
-              // Night Watch disc: a solid near-black surface lifted by the
-              // floating-layer shadow, with Guardian light as a thin blue
-              // ring that brightens while the Halo is held open. No glass
-              // blur, gradient or glow.
-              AnimatedContainer(
-                duration: AppMotion.of(context, _glowChange),
-                width: _discSize,
-                height: _discSize,
+            children: <Widget>[
+              Container(
+                width: GuardianFloatingButton.discSize,
+                height: GuardianFloatingButton.discSize,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AppColors.surfaceContainerHigh,
                   border: Border.all(
-                    color: colors.primary.withValues(
-                      alpha: _isLongPressing ? 0.55 : 0.32,
-                    ),
+                    color: AppColors.primary.withValues(alpha: 0.32),
                     width: 1.6,
                   ),
                   boxShadow: AppShadows.elevated,
                 ),
+                child: _BlurMorph(
+                  child: GuardianIcon(
+                    key: ValueKey<String>(widget.outlineAsset),
+                    outlineAsset: widget.outlineAsset,
+                    filledAsset: widget.filledAsset,
+                    isSelected: true,
+                    color: AppColors.textPrimary,
+                    size: _glyphSize,
+                    showGlow: false,
+                  ),
+                ),
               ),
-
-              // Active destination icon via SVG (previews the current page)
-              GuardianIcon(
-                outlineAsset: widget.outlineAsset,
-                filledAsset: widget.filledAsset,
-                isSelected: true,
-                color: AppColors.textPrimary,
-                size: _shieldSize,
-                showGlow: false,
-              ),
+              if (widget.unread > 0)
+                Positioned(top: 8, right: 8, child: UnreadBadge(count: widget.unread)),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// How many messages are new, on the docked button and on the wheel. Say the
+/// number in the semantics of whatever it sits on.
+class UnreadBadge extends StatelessWidget {
+  const UnreadBadge({super.key, required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: const BoxDecoration(
+          color: AppColors.primary,
+          borderRadius: AppBorderRadius.pill,
+        ),
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            count > 9 ? '9+' : '$count',
+            textScaler: TextScaler.noScaling,
+            style: context.textTheme.titleSmall?.copyWith(
+              color: AppColors.onPrimary,
+              fontSize: 14,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+}
+
+/// Swaps glyphs through a short blur, so one appears to turn into the other.
+class _BlurMorph extends StatelessWidget {
+  const _BlurMorph({required this.child});
+
+  final Widget child;
+
+  static const double _maxBlur = 5;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: AppMotion.of(context, AppMotion.standard),
+      transitionBuilder: (Widget child, Animation<double> animation) => AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (BuildContext context, Widget? child) {
+          final double away = 1 - animation.value;
+          return Opacity(
+            opacity: animation.value,
+            child: ImageFiltered(
+              enabled: away > 0,
+              imageFilter: ImageFilter.blur(
+                sigmaX: _maxBlur * away,
+                sigmaY: _maxBlur * away,
+                tileMode: TileMode.decal,
+              ),
+              child: child,
+            ),
+          );
+        },
+      ),
+      child: child,
     );
   }
 }

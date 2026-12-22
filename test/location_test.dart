@@ -8,12 +8,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:guardian/features/location/controllers/location_sharers.dart';
 import 'package:guardian/features/location/models/location_models.dart';
 import 'package:guardian/features/location/presentation/location_text.dart';
+import 'package:guardian/features/location/providers/guardian_sharing.dart';
 import 'package:guardian/features/location/repositories/location_repository.dart';
 import 'package:guardian/features/location/services/device_location_source.dart';
 
@@ -163,6 +166,9 @@ class _Batch implements WriteBatch {
       _ops.add(_Op('set', document.path, data as Map<String, dynamic>));
 
   @override
+  void delete(DocumentReference<Object?> document) => _ops.add(_Op('delete', document.path));
+
+  @override
   Future<void> commit() {
     _db.commits.add(_ops);
     return _db._complete();
@@ -181,6 +187,8 @@ class _Platform extends GeolocatorPlatform {
   Object? positionError;
   Position? position;
   int requests = 0;
+  int positionRequests = 0;
+  Completer<void>? gate;
   LocationSettings? lastSettings;
 
   @override
@@ -198,6 +206,8 @@ class _Platform extends GeolocatorPlatform {
   @override
   Future<Position> getCurrentPosition({LocationSettings? locationSettings}) async {
     lastSettings = locationSettings;
+    positionRequests++;
+    if (gate != null) await gate!.future;
     if (positionError != null) throw positionError!;
     return position!;
   }
@@ -315,11 +325,33 @@ void main() {
       expect(age(const Duration(days: 3)), '3 days ago');
     });
 
+    test('paused: when, and when the location is from; the day when it isn\'t today', () {
+      SharedLocation paused(DateTime at) => SharedLocation(
+            latitude: 1, longitude: 2, recordedAt: at.subtract(const Duration(minutes: 3)), pausedAt: at);
+      final DateTime at = DateTime(2026, 5, 1, 22, 51);
+      final String line = LocationText.lastLocation(paused(at), DateTime(2026, 5, 1, 22, 55));
+      expect(line.replaceAll('\u202F', ' '), 'Paused at 10:51 PM. Last location from 10:48 PM.');
+      final String later = LocationText.lastLocation(paused(at), DateTime(2026, 5, 3));
+      expect(later.replaceAll('\u202F', ' '),
+          'Paused at 10:51 PM on May 1. Last location from 10:48 PM on May 1.');
+      expect(paused(at).isOld(at), isTrue);
+      expect(paused(at).isStale(at), isFalse);
+    });
+
+    test('a guardian\'s location: neutral words, no time and no pause', () {
+      expect(LocationText.fromGuardian, 'Last shared location. They may be somewhere else now.');
+      expect(LocationText.fromGuardian, isNot(matches(RegExp(r'\d|ago|paused|outdated', caseSensitive: false))));
+    });
+
     test('coordinates name their hemisphere; accuracy is rounded', () {
       expect(LocationText.coordinates(12.97164, 77.59456), '12.9716° N, 77.5946° E');
       expect(LocationText.coordinates(-33.8688, -151.2093), '33.8688° S, 151.2093° W');
       final SharedLocation l = SharedLocation(latitude: 1, longitude: 2, accuracyMeters: 14.6, recordedAt: _t);
       expect(LocationText.place(l), '1.0000° N, 2.0000° E (within 15 m)');
+      expect(LocationText.shortPlace(l), '1.0000°\u00A0N, 2.0000°\u00A0E');
+      final SharedLocation rough = SharedLocation(
+          latitude: 1, longitude: 2, accuracyMeters: 1500, recordedAt: DateTime(2026));
+      expect(LocationText.shortPlace(rough), contains('within\u00A01500\u00A0m'));
       expect(LocationText.place(SharedLocation(latitude: 1, longitude: 2, recordedAt: _t)),
           '1.0000° N, 2.0000° E');
     });
@@ -334,6 +366,24 @@ void main() {
         expect(m.toLowerCase(), isNot(contains('live')));
       }
     });
+  });
+
+  test('simultaneous callers share one platform request (iOS answers only the last)', () async {
+    final _Platform platform = _Platform()
+      ..position = _position()
+      ..gate = Completer<void>();
+    final GeolocatorLocationSource source = GeolocatorLocationSource(platform);
+    final Future<List<DeviceLocation>> both =
+        Future.wait(<Future<DeviceLocation>>[source.currentLocation(), source.currentLocation()]);
+    platform.gate!.complete();
+    expect((await both).map((DeviceLocation l) => l.latitude), <double>[1.5, 1.5]);
+    expect(platform.positionRequests, 1);
+    await source.currentLocation();
+    expect(platform.positionRequests, 2, reason: 'later callers get a new fix');
+    platform.positionError = StateError('x');
+    await expectLater(source.currentLocation(), throwsA(isA<LocationException>()));
+    platform.positionError = null;
+    expect((await source.currentLocation()).latitude, 1.5, reason: 'a failure isn\'t kept');
   });
 
   group('GeolocatorLocationSource: permission and failures, mapped honestly', () {
@@ -452,7 +502,25 @@ void main() {
       expect(op.data!['updatedAt'], isA<FieldValue>());
     });
 
-    test('turning sharing off deletes the document (and its location)', () async {
+    test('pausing and resuming touch only pausedAt, with the server\'s time', () async {
+      await repo.pauseProtectedPersonSharing('r1');
+      await repo.resumeProtectedPersonSharing('r1');
+      expect(db.writes.map((_Op o) => (o.kind, o.path)), everyElement(('update', pp)));
+      expect(db.writes.map((_Op o) => o.data), <Map<String, dynamic>>[
+        <String, dynamic>{'pausedAt': FieldValue.serverTimestamp()},
+        <String, dynamic>{'pausedAt': FieldValue.delete()},
+      ]);
+    });
+
+    test('removing a guardian\'s location deletes it for everyone at once', () async {
+      await repo.removeGuardianLocation(<String>['r1', 'r2']);
+      expect(db.commits.single.map((_Op o) => (o.kind, o.path)), <(String, String)>[
+        ('delete', 'guardian_relationships/r1/locations/guardian'),
+        ('delete', 'guardian_relationships/r2/locations/guardian'),
+      ]);
+    });
+
+    test('removing deletes the document (and its location)', () async {
       await repo.disableProtectedPersonSharing('r1');
       expect(db.writes.single.kind, 'delete');
       expect(db.writes.single.path, pp);
@@ -564,6 +632,23 @@ void main() {
       expect(seen[1]!.enabledAt, _t, reason: 'still on while the update is pending');
       expect(seen[2]!.latest!.latitude, 9.0);
       expect(seen[2]!.latest!.receivedAt, isNotNull);
+      await sub.cancel();
+    });
+
+    test('a pause is known at once, and confirmed only with the server\'s time', () async {
+      final List<ProtectedPersonLocationShare?> seen = <ProtectedPersonLocationShare?>[];
+      final StreamSubscription<ProtectedPersonLocationShare?> sub =
+          repo.watchProtectedPersonShare('r1').listen(seen.add);
+      final DateTime at = _t.add(const Duration(minutes: 3));
+      db.emit(pp, stored(_t));
+      db.emit(pp, <String, dynamic>{...stored(_t), 'pausedAt': null}, pending: true);
+      db.emit(pp, <String, dynamic>{...stored(_t), 'pausedAt': Timestamp.fromDate(at)});
+      db.emit(pp, stored(_t));
+      await pumpEventQueue();
+      expect(seen.map((ProtectedPersonLocationShare? s) => (s!.paused, s.pausing, s.pausedAt)),
+          <(bool, bool, DateTime?)>[(false, false, null), (true, true, null), (true, false, at), (false, false, null)]);
+      expect(seen.map((ProtectedPersonLocationShare? s) => s!.latest!.pausedAt), <DateTime?>[null, null, at, null]);
+      expect(seen.map((ProtectedPersonLocationShare? s) => s!.latest!.recordedAt), everyElement(_t));
       await sub.cancel();
     });
 
@@ -836,77 +921,132 @@ void main() {
     });
   });
 
-  group('GuardianLocationSharer: deliberate, once', () {
+  group('GuardianLocationSharer: periodic, one fix for everyone', () {
     late FakeLocationRepository repo;
     late FakeDeviceLocationSource source;
+    late List<_Timer> timers;
     late GuardianLocationSharer sharer;
     setUp(() {
       repo = FakeLocationRepository();
       source = FakeDeviceLocationSource(fix: _fix());
-      sharer = GuardianLocationSharer(repository: repo, source: source);
+      timers = <_Timer>[];
+      sharer = GuardianLocationSharer(
+        repository: repo,
+        source: source,
+        periodicTimer: (Duration d, void Function(Timer) cb) {
+          timers.add(_Timer(d, cb));
+          return timers.last;
+        },
+      );
+    });
+    tearDown(() => sharer.dispose());
+
+    test('one fix shared at once with everyone, then again every 15 minutes', () async {
+      sharer.start(<String>['r1', 'r2']);
+      sharer.start(<String>['r1', 'r2']);
+      await pumpEventQueue();
+      expect(timers.single.duration, const Duration(minutes: 15));
+      expect(repo.guardianShares.single.$1, <String>['r1', 'r2']);
+      expect(source.fixes, 1);
+      expect(sharer.activity.value.lastSentAt, _t);
+      timers.single.fire();
+      await pumpEventQueue();
+      expect(repo.guardianShares, hasLength(2));
     });
 
-    Future<LocationFailure?> failure(Future<void> f) async {
-      try {
-        await f;
-        return null;
-      } on LocationException catch (e) {
-        return e.failure;
-      }
-    }
-
-    test('one fix, shared once with every given relationship', () async {
-      final DeviceLocation shared = await sharer.share(<String>['r1', 'r2']);
-      expect(shared.recordedAt, _t);
-      expect(repo.guardianShares, hasLength(1));
+    test('someone new gets it right away, also while a fix is being obtained', () async {
+      source.gate = Completer<void>();
+      sharer.start(<String>['r1']);
+      await pumpEventQueue();
+      sharer.start(<String>['r1', 'r2']);
+      source.gate!.complete();
+      await pumpEventQueue();
       expect(repo.guardianShares.single.$1, <String>['r1', 'r2']);
+      expect(timers.first.cancelled, isTrue);
+    });
+
+    test('stopping drops a fix that arrives later', () async {
+      source.gate = Completer<void>();
+      sharer.start(<String>['r1']);
+      await pumpEventQueue();
+      sharer.stop();
+      source.gate!.complete();
+      await pumpEventQueue();
+      expect(repo.calls, isEmpty);
       expect(source.fixes, 1);
     });
 
-    test('asks for permission when it still can, then shares', () async {
-      source
-        ..access = LocationAccess.denied
-        ..afterRequest = LocationAccess.granted;
-      await sharer.share(<String>['r1']);
-      expect(source.requests, 1);
-      expect(repo.guardianShares, hasLength(1));
-    });
-
-    test('refused, permanently refused or services off: nothing is shared', () async {
-      source
-        ..access = LocationAccess.denied
-        ..afterRequest = LocationAccess.denied;
-      expect(await failure(sharer.share(<String>['r1'])), LocationFailure.permissionDenied);
-
-      source.access = LocationAccess.deniedForever;
-      expect(await failure(sharer.share(<String>['r1'])), LocationFailure.permissionDeniedForever);
-      expect(source.requests, 1, reason: 'a permanent refusal is not re-prompted');
-
-      source.access = LocationAccess.servicesDisabled;
-      expect(await failure(sharer.share(<String>['r1'])), LocationFailure.servicesDisabled);
+    test('refused, permanently refused or services off: nothing is shared, nobody is asked', () async {
+      for (final (LocationAccess access, LocationFailure expected) in <(LocationAccess, LocationFailure)>[
+        (LocationAccess.denied, LocationFailure.permissionDenied),
+        (LocationAccess.deniedForever, LocationFailure.permissionDeniedForever),
+        (LocationAccess.servicesDisabled, LocationFailure.servicesDisabled),
+      ]) {
+        source.access = access;
+        sharer.start(<String>['r1']);
+        await pumpEventQueue();
+        expect(sharer.activity.value.lastFailure, expected);
+        sharer.stop();
+      }
+      expect(source.requests + source.fixes, 0);
       expect(repo.guardianShares, isEmpty);
-      expect(source.fixes, 0);
     });
 
-    test('no family: nothing is asked or shared', () async {
-      expect(await failure(sharer.share(const <String>[])), LocationFailure.noRecipients);
+    test('no family: nothing is asked or shared, and what ran stops', () async {
+      sharer.start(const <String>[]);
+      await pumpEventQueue();
       expect(source.checks + source.requests + source.fixes, 0);
+      sharer.start(<String>['r1']);
+      await pumpEventQueue();
+      sharer.start(const <String>[]);
+      expect(sharer.isRunning, isFalse);
+      expect(timers.single.cancelled, isTrue);
     });
 
     test('a failed write is a failure, not a share', () async {
       repo.failWith = LocationFailure.network;
-      expect(await failure(sharer.share(<String>['r1'])), LocationFailure.network);
+      sharer.start(<String>['r1']);
+      await pumpEventQueue();
+      expect(sharer.activity.value.lastFailure, LocationFailure.network);
+      expect(sharer.activity.value.lastSentAt, isNull);
       expect(repo.guardianShares, isEmpty);
     });
+  });
 
-    testWidgets('repeated shares are separate deliberate writes; no timer is left running',
-        (tester) async {
-      await tester.runAsync(() async {
-        await sharer.share(<String>['r1']);
-        await sharer.share(<String>['r1']);
-      });
-      expect(repo.guardianShares, hasLength(2));
-      // testWidgets fails the test if any timer is still pending here.
+  group('A guardian\'s switch, kept on this device', () {
+    test('is off until chosen, survives a restart, and belongs to one account', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      ProviderContainer start() {
+        final ProviderContainer c = ProviderContainer();
+        addTearDown(c.dispose);
+        return c;
+      }
+
+      final ProviderContainer first = start();
+      expect(await first.read(guardianSharingProvider('g1').future), isFalse);
+      expect(await first.read(guardianSharingProvider('g1').notifier).set(true), isTrue);
+      expect(first.read(guardianSharingProvider('g1')).value, isTrue);
+
+      final ProviderContainer again = start();
+      expect(await again.read(guardianSharingProvider('g1').future), isTrue);
+      expect(await again.read(guardianSharingProvider('g2').future), isFalse);
+      await again.read(guardianSharingProvider('g1').notifier).set(false);
+      expect(await start().read(guardianSharingProvider('g1').future), isFalse);
+    });
+
+    test('storage failing: never on by mistake, and off at once anyway', () async {
+      final FakeGuardianSharingStore store = FakeGuardianSharingStore(<String>{'g1'});
+      final ProviderContainer c = ProviderContainer(
+        overrides: [guardianSharingStoreProvider.overrideWithValue(store)],
+      );
+      addTearDown(c.dispose);
+      expect(await c.read(guardianSharingProvider('g1').future), isTrue);
+      store.failing = true;
+      expect(await c.read(guardianSharingProvider('g1').notifier).set(false), isFalse);
+      expect(c.read(guardianSharingProvider('g1')).value, isFalse);
+      expect(await c.read(guardianSharingProvider('g1').notifier).set(true), isFalse);
+      expect(c.read(guardianSharingProvider('g1')).value, isFalse);
+      expect(await c.read(guardianSharingProvider('g2').future), isFalse);
     });
   });
 
@@ -940,7 +1080,20 @@ void main() {
       expect(android, contains('android.permission.ACCESS_FINE_LOCATION'));
       expect(android, contains('android.permission.ACCESS_COARSE_LOCATION'));
       expect(android, isNot(contains('android.permission.ACCESS_BACKGROUND_LOCATION')));
-      expect(android, isNot(contains('android.permission.FOREGROUND_SERVICE')));
+      // The background alerts service exists, but not for location.
+      expect(android, isNot(contains('android.permission.FOREGROUND_SERVICE_LOCATION')));
+      final Iterable<String> serviceTypes = RegExp(r'android:foregroundServiceType="([^"]*)"')
+          .allMatches(android)
+          .map((RegExpMatch m) => m.group(1)!);
+      expect(serviceTypes.where((String t) => t.contains('location')), isEmpty);
+      for (final File f in Directory('android/app/src/main/kotlin')
+          .listSync(recursive: true)
+          .whereType<File>()) {
+        final String code = f.readAsStringSync();
+        for (final String api in <String>['android.location', 'gms.location', 'LocationManager']) {
+          expect(code, isNot(contains(api)), reason: f.path);
+        }
+      }
       // geolocator's location foreground service is merged out: Guardian
       // can't keep obtaining locations once it leaves the foreground.
       expect(

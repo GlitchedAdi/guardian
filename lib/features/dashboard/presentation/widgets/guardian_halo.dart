@@ -1,35 +1,16 @@
-import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
-
-import '../../../../core/theme/theme.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../../../core/constants/guardian_icons.dart';
-import '../../../../core/widgets/guardian_icon.dart';
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GuardianHalo — Premium Guardian Sprint 2 Interaction.
-// "This is NOT a radial menu... Build a completely new widget."
-// Features: Floating bottom disk, horizontally sliding icons, preview circle
-// at the top. The centered icon rises into the preview circle.
-//
-// Touch: driven by the docked button's long-press drag ([dragStream]).
-// Keyboard ([keyboardControlled]): Left/Right step one destination, Enter or
-// Space selects, Escape or Tab closes. Both paths share the same preview,
-// snap and commit code, so they reach the same destinations.
-//
-// The Rise: when the Halo opens, the current destination's glyph rises from
-// the docked button into the preview circle (AppMotion.rise / riseCurve),
-// once per opening. It never replays on rebuilds and is instant under
-// reduced motion.
-//
-// Screen readers hear only the current choice (a live region); the dock,
-// rings and icons are decorative, and the page behind is hidden while the
-// Halo is open.
-// ─────────────────────────────────────────────────────────────────────────────
+import '../../../../core/theme/theme.dart';
+import 'dashboard_page_frame.dart';
+import 'guardian_floating_button.dart';
 
 enum HaloItem { home, location, messages, camera, alert, settings }
 
@@ -46,6 +27,12 @@ class HaloItemData {
   final String outlineAsset;
   final String filledAsset;
 
+  /// What choosing this does, for screen readers.
+  String get actionLabel => item == HaloItem.settings ? 'Open $label' : 'Go to $label';
+
+  /// "1 new message", for screen readers.
+  static String newMessages(int count) => count == 1 ? '1 new message' : '$count new messages';
+
   static const List<HaloItemData> all = [
     HaloItemData(
       item: HaloItem.home,
@@ -55,7 +42,7 @@ class HaloItemData {
     ),
     HaloItemData(
       item: HaloItem.location,
-      label: 'Live Location',
+      label: 'Location',
       outlineAsset: GuardianIcons.location,
       filledAsset: GuardianIcons.locationFilled,
     ),
@@ -86,224 +73,321 @@ class HaloItemData {
   ];
 }
 
-class HaloDragEvent {
-  final double deltaX;
-  final bool isEnd;
-  HaloDragEvent(this.deltaX, {this.isEnd = false});
+/// A drag that started on the docked button and turns the wheel. It keeps the
+/// total travel, so movement before the wheel's first frame isn't lost.
+class HaloHold extends ChangeNotifier {
+  Offset _travel = Offset.zero;
+  bool _released = false;
+
+  /// Travel so far from the middle of the button, in logical pixels.
+  Offset get travel => _travel;
+  bool get released => _released;
+
+  void moveBy(Offset delta) {
+    if (_released || delta == Offset.zero) return;
+    _travel += delta;
+    notifyListeners();
+  }
+
+  void release() {
+    if (_released) return;
+    _released = true;
+    notifyListeners();
+  }
 }
 
+/// The wheel. The docked button grows into it, with every destination around
+/// the rim and the current choice at the top.
+///
+/// Tap an icon to go there, or turn the wheel and let go. A turn that ends
+/// where it began leaves the wheel open, so holding the button a little too
+/// long is the same as tapping it. Tapping outside, Escape, Tab and the system
+/// back button close it.
+///
+/// The choice is reported the moment it is made. The wheel then closes over
+/// the new page and calls [onClosed] when it can be removed.
 class GuardianHalo extends StatefulWidget {
   const GuardianHalo({
     super.key,
+    required this.items,
     required this.initialItem,
-    required this.dragStream,
     required this.onPreviewChanged,
     required this.onItemSelected,
-    this.onDismissed,
+    required this.onDismissed,
+    required this.onClosed,
+    this.buttonBottom = DashboardLayout.floatingButtonBottom,
+    this.hold,
     this.keyboardControlled = false,
+    this.unread = 0,
   });
 
+  final List<HaloItemData> items;
   final HaloItem initialItem;
-  final Stream<HaloDragEvent> dragStream;
+
+  /// The choice at the top changed while turning; nothing is chosen yet.
   final ValueChanged<HaloItem> onPreviewChanged;
   final ValueChanged<HaloItem> onItemSelected;
-  final VoidCallback? onDismissed;
+  final VoidCallback onDismissed;
+  final VoidCallback onClosed;
 
-  /// Opened from the keyboard: takes focus and responds to arrow keys.
+  /// The docked button's distance from the bottom, where the wheel grows from.
+  final double buttonBottom;
+
+  /// The drag that opened the wheel, if it was opened by one.
+  final HaloHold? hold;
+
   final bool keyboardControlled;
+
+  /// New messages, shown on Messages.
+  final int unread;
+
+  /// Thumb travel that turns the wheel by one destination. Half the ring is
+  /// within reach of a thumb starting mid-screen, even at 320 wide.
+  static const double stepTravel = 56;
 
   @override
   State<GuardianHalo> createState() => _GuardianHaloState();
 }
 
-class _GuardianHaloState extends State<GuardianHalo>
-    with TickerProviderStateMixin {
-  late final AnimationController _entranceController;
-  late final AnimationController _snapController;
-  late Animation<double> _snapAnimation;
+class _GuardianHaloState extends State<GuardianHalo> with TickerProviderStateMixin {
+  // Opened many times a day, so it is over almost before it is noticed.
+  static const Duration _openDuration = Duration(milliseconds: 200);
+  static const Duration _closeDuration = Duration(milliseconds: 130);
+  static const Duration _settleDuration = Duration(milliseconds: 140);
 
-  // The Rise: the opening glyph's lift from the docked button.
-  late final AnimationController _riseController;
-  late final Animation<double> _rise;
-  late final int _riseIndex;
-  bool _motionConfigured = false;
+  static const double _maxDiameter = 320;
+  static const double _margin = 8;
+  static const double _discSize = 60;
 
-  /// Set once a selection or dismissal has started; further input is ignored.
-  bool _closing = false;
+  // A choice changes only once the wheel is past halfway by this much, so a
+  // resting thumb doesn't flicker between two. A thumb moving this fast (in
+  // pixels per event) clearly means it, and gets no extra resistance.
+  static const double _maxHysteresis = 0.16;
+  static const double _fastMove = 8;
+
+  late final AnimationController _entrance;
+  late final Animation<double> _grow;
+  late final AnimationController _settle;
   final FocusNode _focusNode = FocusNode(debugLabel: 'GuardianHalo');
 
-  late StreamSubscription<HaloDragEvent> _dragSub;
+  late final int _openingIndex;
 
-  double _scrollOffset = 0.0;
-  int _currentIndex = 0;
+  /// The slot at the top. Unbounded: the wheel turns forever, and the item is
+  /// the slot modulo the item count.
+  late int _slot;
 
-  // -- Physics constants --
-  static const int _count = 6;
-  static const double _itemWidth = 92.0;
-  static const double _sensitivityFactor = 0.75; // Tuned: responsive yet heavy
+  /// Where the drag has turned the wheel to, in slots.
+  late double _dragged;
 
-  // Where the docked button's glyph sits, as the bottom of a 60px icon slot:
-  // button bottom 32 + half its 92px box - half the slot. The Rise starts here.
-  static const double _buttonGlyphBottom = 32.0 + 92.0 / 2 - 60.0 / 2;
+  /// Where the wheel is drawn, in slots.
+  late double _position;
+  double _settleFrom = 0;
 
-  static const Duration _entranceDuration = Duration(milliseconds: 350);
-  static const Duration _snapDuration = Duration(milliseconds: 300);
-  static const Duration _labelDuration = Duration(milliseconds: 250);
+  /// An icon that was tapped where it stood, rather than turned to the top.
+  int? _tappedIndex;
 
-  // -- Layout geometry --
+  Offset _seenTravel = Offset.zero;
+  bool _turned = false;
+
+  /// Which way along the rim turns the wheel forward, where the finger is.
+  Offset _forward = _fromMiddle;
+
+  /// The drag started too close to the middle to have a side of its own.
+  bool _startedInMiddle = false;
+  Offset _wheelCenter = Offset.zero;
+  Offset _buttonCenter = Offset.zero;
+
+  static const Offset _fromMiddle = Offset(-1, 0);
+  static const double _middle = 40;
+
+  /// A mouse wheel notch is far more than this; a touchpad adds up to it.
+  static const double _notch = 40;
+  double _scrolled = 0;
+
+  bool _started = false;
+  bool _closing = false;
+
+  int get _count => widget.items.length;
+  int get _index => _tappedIndex ?? _slot % _count;
 
   @override
   void initState() {
     super.initState();
-
-    _currentIndex = HaloItemData.all.indexWhere(
-      (d) => d.item == widget.initialItem,
+    _openingIndex = math.max(
+      0,
+      widget.items.indexWhere((HaloItemData d) => d.item == widget.initialItem),
     );
-    if (_currentIndex < 0) _currentIndex = 0;
-    _scrollOffset = _currentIndex * _itemWidth;
-    _riseIndex = _currentIndex;
+    _slot = _openingIndex;
+    _dragged = _position = _slot.toDouble();
 
-    // Entrance fade (blur + overlay); started in didChangeDependencies once
-    // the reduced-motion setting is known.
-    _entranceController = AnimationController(
+    _entrance = AnimationController(
       vsync: this,
-      duration: _entranceDuration,
+      duration: _openDuration,
+      reverseDuration: _closeDuration,
     );
+    _grow = CurvedAnimation(
+      parent: _entrance,
+      curve: AppMotion.enter,
+      reverseCurve: AppMotion.exit,
+    );
+    _settle = AnimationController(vsync: this, duration: _settleDuration)
+      ..addListener(() {
+        setState(() {
+          _position = lerpDouble(
+            _settleFrom,
+            _slot,
+            AppMotion.enter.transform(_settle.value),
+          )!;
+        });
+      });
 
-    // Snap animation. One listener for the controller's whole life; each snap
-    // only swaps the tween (adding a listener per snap would leave earlier
-    // tweens fighting over the offset).
-    _snapController = AnimationController(
-      vsync: this,
-      duration: _snapDuration, // snap exactly 300ms
-    );
-    _snapAnimation = Tween<double>(begin: 0, end: 0).animate(_snapController);
-    _snapController.addListener(() {
-      setState(() => _scrollOffset = _snapAnimation.value);
+    widget.hold?.addListener(_onHoldChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.hold == null) {
+        _takeFocus();
+      } else {
+        _onHoldChanged(); // Whatever happened before this frame.
+      }
     });
-
-    _riseController = AnimationController(
-      vsync: this,
-      duration: AppMotion.rise,
-    );
-    _rise = CurvedAnimation(
-      parent: _riseController,
-      curve: AppMotion.riseCurve,
-    );
-
-    // Listen to continuous drags from the floating button
-    _dragSub = widget.dragStream.listen(_onDragEvent);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Once per opening, so a rebuild never replays the entrance or the Rise.
-    if (_motionConfigured) return;
-    _motionConfigured = true;
-
-    // Take focus from the docked button it was opened from. (autofocus alone
-    // is skipped when another node in the scope already has focus.)
-    if (widget.keyboardControlled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_closing) _focusNode.requestFocus();
-      });
-    }
-
+    if (_started) return;
+    _started = true;
     if (AppMotion.reduced(context)) {
-      _entranceController
+      _entrance
         ..duration = Duration.zero
+        ..reverseDuration = Duration.zero
         ..value = 1;
-      _snapController.duration = Duration.zero;
-      _riseController.value = 1;
+      _settle.duration = Duration.zero;
     } else {
-      _entranceController.forward();
-      _riseController.forward();
+      _entrance.forward();
     }
   }
 
   @override
   void dispose() {
-    _dragSub.cancel();
-    _entranceController.dispose();
-    _snapController.dispose();
-    _riseController.dispose();
+    widget.hold?.removeListener(_onHoldChanged);
+    _entrance.dispose();
+    _settle.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
-  void _onDragEvent(HaloDragEvent event) {
+  /// Takes focus so Escape and the arrows work. Not during a hold, where the
+  /// thumb is already doing the choosing.
+  void _takeFocus() {
+    if (!_closing) _focusNode.requestFocus();
+  }
+
+  // ── Turning ────────────────────────────────────────────────────────────────
+
+  void _onHoldChanged() {
+    final HaloHold hold = widget.hold!;
     if (_closing) return;
-    if (event.isEnd) {
-      _closing = true;
-      _snapToSelected();
+    final Offset delta = hold.travel - _seenTravel;
+    if (delta != Offset.zero) _follow(_buttonCenter + _seenTravel + delta / 2, delta);
+    _seenTravel = hold.travel;
+    if (hold.released) _endTurn();
+  }
+
+  void _beginTurn(Offset at) {
+    _turned = false;
+    _forward = _fromMiddle;
+    _startedInMiddle = (at - _wheelCenter).distance < _middle;
+  }
+
+  /// The rim follows the finger, which is moving by [delta] around [at]:
+  /// clockwise is right along the top, down the right side, left along the
+  /// bottom. Read anew for every move, so following the edge all the way
+  /// round keeps turning the same way.
+  void _follow(Offset at, Offset delta) {
+    final Offset fromCenter = at - _wheelCenter;
+    if (!_startedInMiddle && fromCenter.distance >= _middle) {
+      _forward = Offset(-fromCenter.dy, fromCenter.dx) / fromCenter.distance;
+    }
+    // A straight slide is not quite along the rim, but still means all of its
+    // travel. Only moving towards or away from the middle turns nothing.
+    final double along = (delta.dx * _forward.dx + delta.dy * _forward.dy) / delta.distance;
+    _turnBy(delta.distance * (along * 2).clamp(-1.0, 1.0));
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (_closing || event is! PointerScrollEvent) return;
+    _scrolled += event.scrollDelta.dy;
+    if (_scrolled.abs() < _notch) return;
+    _step(_scrolled > 0 ? 1 : -1);
+    _scrolled = 0;
+  }
+
+  void _turnBy(double pixels) {
+    if (_closing) return;
+    _settle.stop();
+    setState(() {
+      _dragged += pixels / GuardianHalo.stepTravel;
+      final double steadiness = 1 - (pixels.abs() / _fastMove).clamp(0.0, 1.0);
+      if ((_dragged - _slot).abs() > 0.5 + _maxHysteresis * steadiness) {
+        _slot = _dragged.round();
+        _turned = true;
+        HapticFeedback.selectionClick();
+        widget.onPreviewChanged(widget.items[_index].item);
+      }
+      // A soft detent: the wheel lingers on each choice and hurries between.
+      final double nearest = _dragged.roundToDouble();
+      final double off = _dragged - nearest;
+      _position = nearest + off * (0.5 + off.abs());
+    });
+  }
+
+  void _endTurn() {
+    if (_closing) return;
+    if (_turned) {
+      _select();
     } else {
-      _snapController.stop(); // interrupt animation if any
-      setState(() {
-        // Dragging left means negative delta, but moves virtual camera right, so we subtract
-        _scrollOffset -= (event.deltaX * _sensitivityFactor);
-
-        // No clamp: this is a continuous looping carousel with no endpoints. The
-        // offset may run past either end; the index is wrapped back into range.
-        final newIndex = _indexForOffset(_scrollOffset);
-
-        if (newIndex != _currentIndex) {
-          _currentIndex = newIndex;
-          HapticFeedback.selectionClick();
-          widget.onPreviewChanged(HaloItemData.all[_currentIndex].item);
-        }
-      });
+      _settleOnSlot();
+      _takeFocus();
     }
   }
 
-  // Wrap any (possibly negative / out-of-range) offset to a valid item index.
-  // Dart's int `%` is non-negative for a positive divisor, so this is safe for
-  // negative rounds too (e.g. -1 % 6 == 5).
-  int _indexForOffset(double offset) => (offset / _itemWidth).round() % _count;
-
-  /// Animates the ring to [targetOffset] (instant under reduced motion).
-  TickerFuture _animateOffsetTo(double targetOffset) {
-    _snapAnimation = Tween<double>(begin: _scrollOffset, end: targetOffset)
-        .animate(
-          CurvedAnimation(parent: _snapController, curve: Curves.easeOutCubic),
-        );
-    _snapController.reset();
-    return _snapController.forward();
+  void _settleOnSlot() {
+    _dragged = _slot.toDouble();
+    _settleFrom = _position;
+    if (_settleFrom != _slot) _settle.forward(from: 0);
   }
 
-  void _snapToSelected() {
-    // Snap to the nearest slot to the CURRENT position — not _currentIndex * width —
-    // so a wrapped offset doesn't slide the whole ring back across every item.
-    final targetOffset = (_scrollOffset / _itemWidth).round() * _itemWidth;
-    _animateOffsetTo(targetOffset).then((_) => _commitSelection());
-  }
-
-  // ── Keyboard ───────────────────────────────────────────────────────────────
-
-  /// One destination left (-1) or right (+1), with the same live preview as a
-  /// drag. Wraps around like the drag ring.
   void _step(int direction) {
-    final double target =
-        ((_scrollOffset / _itemWidth).round() + direction) * _itemWidth;
-    final int newIndex = _indexForOffset(target);
-    _animateOffsetTo(target);
-    if (newIndex != _currentIndex) {
-      setState(() => _currentIndex = newIndex);
-      widget.onPreviewChanged(HaloItemData.all[_currentIndex].item);
-    }
+    _slot += direction;
+    widget.onPreviewChanged(widget.items[_index].item);
+    _settleOnSlot();
   }
 
-  void _select() {
+  // ── Choosing and closing ───────────────────────────────────────────────────
+
+  void _select([int? tapped]) {
     if (_closing) return;
-    _closing = true;
-    _snapToSelected();
+    HapticFeedback.lightImpact();
+    setState(() {
+      _closing = true;
+      _tappedIndex = tapped;
+    });
+    _settleOnSlot();
+    widget.onItemSelected(widget.items[_index].item);
+    _close();
   }
 
   void _dismiss() {
     if (_closing) return;
-    _closing = true;
-    _entranceController.reverse().then((_) {
-      if (mounted) widget.onDismissed?.call();
+    setState(() => _closing = true);
+    widget.onDismissed();
+    _close();
+  }
+
+  void _close() {
+    _entrance.reverse().then((_) {
+      if (mounted) widget.onClosed();
     });
   }
 
@@ -314,17 +398,16 @@ class _GuardianHaloState extends State<GuardianHalo>
     if (_closing) return KeyEventResult.handled;
 
     final LogicalKeyboardKey key = event.logicalKey;
-    if (key == LogicalKeyboardKey.arrowRight) {
-      _step(1);
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _step(1); // The next destination sits to the left of the top.
+    } else if (key == LogicalKeyboardKey.arrowRight) {
       _step(-1);
     } else if (event is KeyDownEvent &&
         (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter ||
             key == LogicalKeyboardKey.space)) {
       _select();
-    } else if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.tab) {
+    } else if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.tab) {
       // Tab closes rather than wandering into the page behind (no trap: focus
       // returns to the docked button).
       _dismiss();
@@ -334,185 +417,56 @@ class _GuardianHaloState extends State<GuardianHalo>
     return KeyEventResult.handled;
   }
 
-  void _commitSelection() {
-    // Reveal animation
-    HapticFeedback.mediumImpact();
-    _entranceController.reverse().then((_) {
-      if (mounted) {
-        widget.onItemSelected(HaloItemData.all[_currentIndex].item);
-      }
-    });
-  }
+  // ── Drawing ────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-
-    // X coordinates: 0 is center of screen.
-    final centerX = size.width / 2;
-
-    final String currentLabel = HaloItemData.all[_currentIndex].label;
-
-    // Modal while open: the page behind is hidden from screen readers. (It
-    // must wrap Focus, which forms its own semantics container.)
-    return BlockSemantics(
-      child: Focus(
-        focusNode: _focusNode,
-        autofocus: widget.keyboardControlled,
-        canRequestFocus: widget.keyboardControlled,
-        onKeyEvent: _onKeyEvent,
-        onFocusChange: (bool focused) {
-          // Focus moved elsewhere (e.g. a click outside): close cleanly.
-          if (!focused && widget.keyboardControlled) _dismiss();
-        },
-        child: Semantics(
-          container: true,
-          explicitChildNodes: true,
-          label: 'Choose a destination',
-          hint: widget.keyboardControlled
-              ? 'Left and right arrows to move, Enter to open, Escape to close'
-              : null,
-          child: FadeTransition(
-            opacity: CurvedAnimation(
-              parent: _entranceController,
-              curve: Curves.easeOut,
-            ),
-            child: Stack(
-              children: [
-                // ── Background Blur ──
-                Positioned.fill(
+    return PopScope<Object?>(
+      canPop: _closing,
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop) _dismiss();
+      },
+      child: IgnorePointer(
+        ignoring: _closing, // The page underneath is already usable.
+        child: BlockSemantics(
+          // While open, the page behind is hidden from screen readers.
+          blocking: !_closing,
+          child: Focus(
+            focusNode: _focusNode,
+            onKeyEvent: _onKeyEvent,
+            onFocusChange: (bool focused) {
+              if (!focused) _dismiss(); // Focus moved elsewhere: close cleanly.
+            },
+            child: Semantics(
+              container: true,
+              explicitChildNodes: true,
+              label: 'Choose a destination',
+              hint: widget.keyboardControlled
+                  ? 'Left and right arrows to move, Enter to open, Escape to close'
+                  : null,
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) => Listener(
+                  onPointerSignal: _onPointerSignal,
                   child: GestureDetector(
-                    // Decorative for screen readers: Escape, Tab and the docked
-                    // button's actions are the accessible ways out.
+                    behavior: HitTestBehavior.opaque,
                     excludeFromSemantics: true,
-                    onTap: () {
-                      if (_closing) return;
-                      HapticFeedback.lightImpact();
-                      _dismiss();
+                    // Every pixel of travel counts, including the first few that
+                    // tell a drag from a tap.
+                    dragStartBehavior: DragStartBehavior.down,
+                    onPanStart: (DragStartDetails d) => _beginTurn(d.localPosition),
+                    onPanUpdate: (DragUpdateDetails d) {
+                      if (d.delta != Offset.zero) _follow(d.localPosition - d.delta / 2, d.delta);
                     },
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                      child: Container(
-                        color: AppColors.scrim.withValues(alpha: 0.15),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // ── Semi-circular Sliding Dock (Bottom) ── (decorative; no semantics)
-                Positioned(
-                  bottom:
-                      -650, // push mostly off screen (800 height, top at 150)
-                  left: centerX - 400, // half of 800
-                  child: Container(
-                    width: 800,
-                    height: 800,
-                    // Solid near-black (not a translucent glass panel).
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.surface,
-                    ),
-                  ),
-                ),
-
-                // Dock outline (top edge): the standard hairline border.
-                Positioned(
-                  bottom: -650,
-                  left: centerX - 400,
-                  child: Container(
-                    width: 800,
-                    height: 800,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: AppColors.borderDefault,
-                        width: 1.2,
-                      ),
-                    ),
-                  ),
-                ),
-
-                // ── Preview Circle (Top) ──
-                // 96dp circle, visually above the text and dock
-                Positioned(
-                  bottom:
-                      220, // Bottom edge of preview circle at 220 (Center is 268)
-                  left: centerX - 48,
-                  child: Container(
-                    width: 96,
-                    height: 96,
-                    // Guardian light: the chosen destination sits in a thin
-                    // blue ring on a solid surface, matching the docked
-                    // button. No halo glow behind it.
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: AppColors.primary.withValues(alpha: 0.55),
-                        width: 1.5,
-                      ),
-                      color: AppColors.surfaceContainerHigh,
-                    ),
-                  ),
-                ),
-
-                // ── Current Feature Name ──
-                // Announced as a live region when it changes; the cross-fading
-                // copies underneath are excluded so it is read once.
-                Positioned(
-                  bottom:
-                      185, // sits perfectly between dock (150) and preview (220)
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Semantics(
-                      liveRegion: true,
-                      label: currentLabel,
-                      child: ExcludeSemantics(
-                        child: AnimatedSwitcher(
-                          duration: AppMotion.of(context, _labelDuration),
-                          transitionBuilder: (child, anim) {
-                            return FadeTransition(
-                              opacity: anim,
-                              child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.95, end: 1.0)
-                                    .animate(
-                                      CurvedAnimation(
-                                        parent: anim,
-                                        curve: Curves.easeOutCubic,
-                                      ),
-                                    ),
-                                child: child,
-                              ),
-                            );
-                          },
-                          child: Text(
-                            currentLabel,
-                            key: ValueKey(_currentIndex),
-                            style: context.textTheme.labelLarge?.copyWith(
-                              color: AppColors.textPrimary,
-                              fontSize: 15,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // ── Sliding Curved Icons ── (decorative; the label names the choice)
-                Positioned.fill(
-                  child: ExcludeSemantics(
+                    onPanEnd: (_) => _endTurn(),
+                    onPanCancel: _settleOnSlot,
                     child: AnimatedBuilder(
-                      animation: _rise,
-                      builder: (BuildContext context, Widget? _) => Stack(
-                        clipBehavior: Clip.none,
-                        children: _buildIcons(centerX),
-                      ),
+                      animation: _grow,
+                      builder: (BuildContext context, Widget? _) =>
+                          _buildWheel(context, constraints.biggest),
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -520,88 +474,254 @@ class _GuardianHaloState extends State<GuardianHalo>
     );
   }
 
-  List<Widget> _buildIcons(double centerX) {
-    return List.generate(_count, (i) {
-      final data = HaloItemData.all[i];
+  Widget _buildWheel(BuildContext context, Size size) {
+    final double t = _grow.value;
+    final double diameter = math.min(
+      _maxDiameter,
+      math.min(size.width, size.height) - 2 * _margin,
+    );
+    final double bottom = math.max(
+      _margin,
+      math.min(widget.buttonBottom - 4, size.height - diameter - _margin),
+    );
+    _wheelCenter = Offset(size.width / 2, size.height - bottom - diameter / 2);
 
-      // Circular position mapping — place each item by its SHORTEST signed
-      // distance around the ring from the carousel centre, so neighbours split
-      // onto BOTH sides and the sequence wraps with no beginning or end.
-      final double carouselPos = _scrollOffset / _itemWidth;
-      double relativePos = (i - carouselPos) % _count; // [0, count)
-      if (relativePos > _count / 2) {
-        relativePos -=
-            _count; // (-count/2, count/2]; opposite item ties to the right
-      }
-      final focus = 1.0 - relativePos.abs().clamp(0.0, 1.0);
+    final Offset button = _buttonCenter = Offset(
+      size.width / 2,
+      size.height - widget.buttonBottom - DashboardLayout.floatingButtonSize / 2,
+    );
+    // The same disc, grown and lifted.
+    final Rect disc = Rect.lerp(
+      Rect.fromCircle(center: button, radius: GuardianFloatingButton.discSize / 2),
+      Rect.fromCircle(center: _wheelCenter, radius: diameter / 2),
+      t,
+    )!;
+    // Icons appear once there is a wheel for them to sit on.
+    final double reveal = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
 
-      // X Mapping (negative dx = left, positive = right, 0 = centred/selected)
-      final double dx = relativePos * _itemWidth;
-      final double currentLeft = centerX + dx - 30; // icon width 60/2
-
-      // Y Mapping — shallow symmetric parabola (replaces the deep R=360 circle).
-      // Unselected icons rest high inside the dock and descend gently as the
-      // horizontal distance from center grows. math.max floors the descent so
-      // distant icons never cascade below the dock — they exit sideways instead.
-      const double apexBottom =
-          128.0; // resting bottom of a centered, unselected icon
-      const double curveDepth = 0.0020; // shallowness (smaller = flatter)
-      const double dockFloor = 34.0; // lowest bottom any icon may reach
-      final double bottomBase = math.max(
-        dockFloor,
-        apexBottom - curveDepth * dx * dx,
-      );
-
-      // Focused element elevates straight into Preview Center (268 - 30(half-height) = 238)
-      double currentBottom = bottomBase + focus * (238.0 - bottomBase);
-
-      // The Rise: the glyph the Halo opened on starts in the docked
-      // button and rises to its place once, over AppMotion.rise.
-      if (i == _riseIndex && _rise.value < 1) {
-        currentBottom = lerpDouble(
-          _buttonGlyphBottom,
-          currentBottom,
-          _rise.value,
-        )!;
-      }
-
-      // Icon bounds state scaling. edgeFade drives the far/opposite item to 0
-      // as it nears ±count/2, so the off-centre wrap-around swap is never
-      // visible (matters on wide screens where that slot isn't already
-      // off-screen). Items within 2 slots keep a clearly visible floor so
-      // the neighbouring icons read as thin outlines on the dock.
-      final double edgeFade = (1.0 - (relativePos.abs() - 2.0)).clamp(0.0, 1.0);
-      final double opacity = (0.75 + focus * 0.25) * edgeFade;
-
-      return Positioned(
-        bottom: currentBottom,
-        left: currentLeft,
-        child: Opacity(
-          opacity: opacity,
-          child: Container(
-            width: 60,
-            height: 60,
-            alignment: Alignment.center,
-            // Selection reads from position, the filled glyph, scale, the
-            // blue preview ring and the label, not from a glow. Unselected
-            // glyphs are quieter (secondary text colour).
-            child: GuardianIcon(
-              outlineAsset: data.outlineAsset,
-              filledAsset: data.filledAsset,
-              isSelected: focus > 0.85,
-              color: Color.lerp(
-                AppColors.textSecondary,
-                AppColors.textPrimary,
-                focus,
-              )!,
-              size: 28.0,
-              selectedScale:
-                  1.25, // Let GuardianIcon handle the scale transition locally
-              showGlow: false,
+    return Stack(
+      children: <Widget>[
+        // The rest of the screen is dimmed so the wheel is the one thing to
+        // look at.
+        Positioned.fill(
+          child: Semantics(
+            button: true,
+            label: 'Close',
+            sortKey: const OrdinalSortKey(100),
+            onTap: _dismiss,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: _dismiss,
+              child: ColoredBox(color: AppColors.scrim.withValues(alpha: 0.78 * t)),
             ),
           ),
         ),
-      );
-    });
+        Positioned.fromRect(
+          rect: disc,
+          child: GestureDetector(
+            excludeFromSemantics: true,
+            onTap: () {}, // A near miss shouldn't close the wheel.
+            child: DecoratedBox(
+              key: const ValueKey<String>('halo-disc'),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color.lerp(
+                  AppColors.surfaceContainerHigh,
+                  AppColors.surfaceContainer,
+                  t,
+                ),
+                boxShadow: AppShadows.elevated,
+              ),
+            ),
+          ),
+        ),
+        _buildHub(context, disc.center, reveal),
+        for (int i = 0; i < _count; i++) _buildItem(i, diameter, disc, button, t, reveal),
+      ],
+    );
   }
+
+  /// The current choice, named large in the middle.
+  Widget _buildHub(BuildContext context, Offset center, double reveal) {
+    const Size hub = Size(116, 44);
+    final String label = widget.items[_index].label;
+    return Positioned.fromRect(
+      rect: Rect.fromCenter(center: center, width: hub.width, height: hub.height),
+      child: Opacity(
+        opacity: reveal,
+        // Spoken when it changes; the icons are the buttons.
+        child: Semantics(
+          liveRegion: true,
+          label: label,
+          excludeSemantics: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _select,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: context.textTheme.titleLarge?.copyWith(
+                  color: AppColors.textPrimary,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildItem(
+    int i,
+    double diameter,
+    Rect disc,
+    Offset button,
+    double t,
+    double reveal,
+  ) {
+    const double width = 88;
+    const double height = 76;
+    final HaloItemData data = widget.items[i];
+    final int unread = data.item == HaloItem.messages ? widget.unread : 0;
+
+    // Counter-clockwise from the top, so moving the thumb left brings up the
+    // icon on the left while the rim still follows the thumb.
+    final double angle = (i - _position) * 2 * math.pi / _count;
+    final double orbit = (diameter / 2 - height / 2 - 8) * disc.width / diameter;
+    final Offset place =
+        disc.center + Offset(-math.sin(angle), -math.cos(angle)) * orbit;
+
+    // The button's own glyph rises out of it to the top; the others spread
+    // out with the disc. On the way out the button is already back, so nothing returns.
+    final bool rising = i == _openingIndex && !_closing;
+    final Offset center = rising ? Offset.lerp(button, place, t)! : place;
+
+    return Positioned.fromRect(
+      key: ValueKey<HaloItem>(data.item),
+      rect: Rect.fromCenter(center: center, width: width, height: height),
+      child: Opacity(
+        opacity: rising ? 1 : reveal,
+        child: Semantics(
+          button: true,
+          selected: i == _index,
+          label: unread == 0 ? data.actionLabel : '${data.actionLabel}, ${HaloItemData.newMessages(unread)}',
+          sortKey: OrdinalSortKey(i.toDouble()),
+          excludeSemantics: true,
+          onTap: () => _select(i),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                // The second half of a double tap on the docked button lands
+                // on whatever just appeared there.
+                if (_entrance.isCompleted) _select(i);
+              },
+              child: _HaloIcon(
+                data: data,
+                selected: i == _index,
+                discSize: _discSize,
+                unread: unread,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One destination: glyph and name, on a solid blue disc while it's the choice.
+class _HaloIcon extends StatelessWidget {
+  const _HaloIcon({
+    required this.data,
+    required this.selected,
+    required this.discSize,
+    required this.unread,
+  });
+
+  final HaloItemData data;
+  final bool selected;
+  final double discSize;
+  final int unread;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: selected ? 1 : 0),
+      duration: AppMotion.of(context, AppMotion.micro),
+      curve: AppMotion.enter,
+      builder: (BuildContext context, double s, Widget? _) {
+        final Color glyph = Color.lerp(AppColors.textPrimary, AppColors.onPrimary, s)!;
+        return Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            // The chosen one is named in the middle of the wheel instead, so
+            // its glyph takes the whole space.
+            Align(
+              alignment: Alignment(0, lerpDouble(-1, 0, s)!),
+              child: Container(
+                width: discSize,
+                height: discSize,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.primary.withValues(alpha: s),
+                ),
+                child: Stack(
+                  children: <Widget>[
+                    if (s < 1) _glyph(data.outlineAsset, glyph, 1 - s),
+                    if (s > 0) _glyph(data.filledAsset, glyph, s),
+                  ],
+                ),
+              ),
+            ),
+            if (unread > 0)
+              Align(
+                alignment: Alignment(0.62, lerpDouble(-1, -0.6, s)!),
+                child: UnreadBadge(count: unread),
+              ),
+            if (s < 1)
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Opacity(
+                  opacity: 1 - s,
+                  child: Text(
+                    data.label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.visible,
+                    // The choice is named in full-size text in the middle;
+                    // these have to stay on the wheel.
+                    textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
+                    style: context.textTheme.labelMedium?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      height: 1.2,
+                      letterSpacing: 0,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _glyph(String asset, Color color, double opacity) => Opacity(
+        opacity: opacity,
+        child: SvgPicture.asset(
+          asset,
+          width: 34,
+          height: 34,
+          colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+        ),
+      );
 }

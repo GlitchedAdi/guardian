@@ -32,6 +32,9 @@ class AppTheme {
     BorderSide? focusedOr(Set<WidgetState> states, BorderSide? otherwise) =>
         states.contains(WidgetState.focused) ? focusSide : otherwise;
 
+    // Same size as body text; a 14 label looked like a caption.
+    final TextStyle? buttonText = textTheme.labelLarge?.copyWith(fontSize: 16);
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
@@ -42,6 +45,9 @@ class AppTheme {
       disabledColor: AppColors.muted,
       focusColor: AppColors.focus.withValues(alpha: 0.12),
       textTheme: textTheme,
+      // A press tints the whole control at once. A spreading ripple (or the
+      // default glitter) is decoration on something people use all day.
+      splashFactory: NoSplash.splashFactory,
       dialogTheme: const DialogThemeData(
         backgroundColor: AppColors.surface,
         shape: RoundedRectangleBorder(borderRadius: AppBorderRadius.sheet),
@@ -54,13 +60,11 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: AppColors.surface,
+        // One clear surface step, no outline: borders are for inputs and focus.
+        color: AppColors.surfaceContainer,
         elevation: 0,
         margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: AppBorderRadius.card,
-          side: BorderSide(color: AppColors.borderSubtle),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: AppBorderRadius.card),
         shadowColor: Colors.transparent,
       ),
       appBarTheme: AppBarTheme(
@@ -83,6 +87,7 @@ class AppTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
@@ -94,6 +99,7 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
@@ -111,6 +117,7 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 48)),
+          textStyle: WidgetStatePropertyAll<TextStyle?>(buttonText),
           padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
             EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           ),

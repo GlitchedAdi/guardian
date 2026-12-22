@@ -28,14 +28,14 @@ class PageHeader extends StatelessWidget {
             children: <Widget>[
               Semantics(
                 header: true,
-                // Title role: 24 / 700 straight from the theme.
-                child: Text(title, style: textTheme.headlineSmall),
+                // Page title role: 28 / 700 straight from the theme.
+                child: Text(title, style: textTheme.headlineMedium),
               ),
               if (subtitle != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.xxs),
                 Text(
                   subtitle!,
-                  style: textTheme.bodyMedium?.copyWith(
+                  style: textTheme.bodyLarge?.copyWith(
                     color: AppColors.textSecondary,
                   ),
                 ),

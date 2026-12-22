@@ -7,10 +7,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:guardian/core/theme/theme.dart';
+import 'package:guardian/core/widgets/widgets.dart';
 import 'package:guardian/features/auth/models/models.dart';
 import 'package:guardian/features/auth/providers/auth_providers.dart';
 import 'package:guardian/features/auth/repositories/auth_repository.dart';
+import 'package:guardian/features/background_alerts/background_alerts.dart';
+import 'package:guardian/features/background_alerts/presentation/background_alerts_setup.dart';
+import 'package:guardian/features/battery/battery.dart';
 import 'package:guardian/features/dashboard/presentation/widgets/_settings_bottom_sheet.dart';
+import 'package:guardian/features/family/models/models.dart';
+import 'package:guardian/features/family/providers/family_providers.dart';
+import 'package:guardian/features/settings/presentation/privacy_screen.dart';
+import 'package:guardian/features/settings/profile_name.dart';
+
+import 'support/family_app.dart';
+import 'support/family_fakes.dart';
+import 'support/location_fakes.dart';
 
 class _AuthRepository implements AuthRepository {
   _AuthRepository({this.failLogout = false});
@@ -40,14 +52,45 @@ class _AuthRepository implements AuthRepository {
   Future<void> signInWithEmailAndPassword(AuthCredentials credentials) async {}
 }
 
-AppUser _user({String name = 'Riya Sharma', String email = 'riya@example.com'}) => AppUser(
+AppUser _user({
+  String name = 'Riya Sharma',
+  String email = 'riya@example.com',
+  AuthRole role = AuthRole.user,
+}) =>
+    AppUser(
       uid: 'me',
       name: name,
       email: email,
-      role: AuthRole.user,
+      role: role,
       createdAt: DateTime(2026, 1, 1),
       isOnline: true,
     );
+
+/// Saves any name but "Offline".
+class _Names extends ProfileNameUpdater {
+  _Names(super.ref);
+
+  @override
+  Future<NameChange> update(AppUser me, String name) async =>
+      name == 'Offline' ? NameChange.unconfirmed : NameChange.everywhere;
+}
+
+/// A phone that can listen while Guardian is closed.
+class _Phone implements BackgroundAlertsPlatform {
+  _Phone(this.state);
+
+  BackgroundAlertsStatus state;
+
+  @override
+  Future<BackgroundAlertsStatus> status() async => state;
+  @override
+  Future<BackgroundAlertsStatus> turnOn() async => state = const BackgroundAlertsStatus(on: true);
+  @override
+  Future<BackgroundAlertsStatus> turnOff() async =>
+      state = const BackgroundAlertsStatus(dismissed: true);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// Opens the real sheet the way the app does: showSettingsSheet(context).
 Future<_AuthRepository> _open(
@@ -55,6 +98,10 @@ Future<_AuthRepository> _open(
   AppUser? user,
   bool signedInProfile = true,
   bool failLogout = false,
+  BackgroundAlertsStatus? phone,
+  List<GuardianRelationship> guardians = const <GuardianRelationship>[],
+  FakeBattery? battery,
+  bool reducedMotion = false,
   double width = 390,
   double height = 844,
   double textScale = 1.0,
@@ -71,11 +118,18 @@ Future<_AuthRepository> _open(
         currentAppUserProvider.overrideWith(
           (ref) async => signedInProfile ? (user ?? _user()) : null,
         ),
+        profileNameUpdaterProvider.overrideWith(_Names.new),
+        backgroundAlertsPlatformProvider.overrideWithValue(phone == null ? null : _Phone(phone)),
+        ...locationOverrides(family: familyOverrides(battery: battery, guardians: guardians)),
+        myGuardianRelationshipProvider.overrideWith((ref) => Stream.value(guardians.firstOrNull)),
+        guardianRelationshipsProvider
+            .overrideWith((ref) => Stream.value(const <GuardianRelationship>[])),
       ],
       child: MaterialApp(
         theme: AppTheme.dark(),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale), disableAnimations: reducedMotion),
           child: child!,
         ),
         home: Scaffold(
@@ -103,7 +157,10 @@ Finder get _sheet => find.byType(BottomSheet);
 Finder get _surface =>
     find.descendant(of: _sheet, matching: find.byType(SafeArea)).first;
 Finder get _close => find.byTooltip('Close');
-Finder get _logout => find.ancestor(of: find.text('Logout'), matching: find.byType(OutlinedButton));
+Finder get _logout => find.ancestor(of: find.text('Log out'), matching: find.bySubtype<TextButton>());
+
+/// The tappable row or card holding [text].
+Finder _row(String text) => find.ancestor(of: find.text(text), matching: find.byType(InkWell)).first;
 
 /// Semantics labels in screen-reader traversal order.
 List<String> _readingOrder(WidgetTester tester) {
@@ -123,62 +180,115 @@ List<String> _readingOrder(WidgetTester tester) {
 }
 
 void main() {
-  group('Content (unchanged facts, new hierarchy)', () {
-    testWidgets('profile: name with the signed-in email, quiet and static', (tester) async {
+  group('Content', () {
+    testWidgets('who is signed in: name and email', (tester) async {
       await _open(tester);
-
-      expect(find.text('Profile'), findsOneWidget);
       expect(find.text('Riya Sharma'), findsOneWidget);
       expect(find.text('riya@example.com'), findsOneWidget);
     });
 
-    testWidgets('profile without a name falls back to the email local part, as '
-        'before', (tester) async {
+    testWidgets('without a name: the email local part', (tester) async {
       await _open(tester, user: _user(name: ''));
       expect(find.text('riya'), findsOneWidget);
       expect(find.text('riya@example.com'), findsOneWidget);
     });
 
-    testWidgets('profile not loaded: the existing "Signed in" fallback', (tester) async {
+    testWidgets('profile not loaded: "Signed in", and no name to edit yet', (tester) async {
       await _open(tester, signedInProfile: false);
       expect(find.text('Signed in'), findsOneWidget);
+      expect(find.text('Edit name'), findsNothing);
     });
 
-    testWidgets('every existing row and value is still there, nothing added', (tester) async {
-      await _open(tester, height: 1200);
-
-      for (final String text in <String>[
-        'Settings', 'Notifications', 'Theme', 'Dark', 'Privacy', 'About',
-        'Guardian v1.0.0', 'Logout',
-      ]) {
-        expect(find.text(text), findsOneWidget, reason: text);
-      }
-      expect(find.text('Not available yet'), findsNWidgets(2));
-      // The obsolete developer relationship row is gone, even in debug builds
-      // (tests run in debug); Phase 12 invitations replace it.
-      expect(kDebugMode, isTrue);
-      expect(find.text('Dev: Test Relationship'), findsNothing);
-      expect(find.byIcon(Icons.bug_report_outlined), findsNothing);
-      // No new controls: the only interactive things are Close and Logout.
-      expect(find.byType(Switch), findsNothing);
-      expect(find.byType(Checkbox), findsNothing);
-      expect(find.byType(Radio<Object>), findsNothing);
-      expect(find.byType(IconButton), findsOneWidget);
-      expect(find.byType(OutlinedButton), findsOneWidget);
-      expect(find.byType(ListTile), findsNothing);
-    });
-
-    testWidgets('order: title, profile, information, Logout', (tester) async {
+    testWidgets('few rows, in the order people need them, and nothing that does nothing', (tester) async {
       await _open(tester, height: 1200);
       double y(String t) => tester.getTopLeft(find.text(t)).dy;
-
-      final List<String> order = <String>[
-        'Settings', 'Profile', 'Riya Sharma', 'Notifications', 'Theme', 'Privacy',
-        'About', 'Logout',
+      const List<String> order = <String>[
+        'Settings', 'Riya Sharma', 'Sharing', 'Alerts', 'Privacy', 'About', 'Log out',
       ];
       for (int i = 0; i < order.length - 1; i++) {
         expect(y(order[i]), lessThan(y(order[i + 1])), reason: '${order[i]} above ${order[i + 1]}');
       }
+      for (final String gone in <String>['Theme', 'Dark', 'Notifications', 'Not available yet']) {
+        expect(find.text(gone), findsNothing, reason: gone);
+      }
+      // Without push or a listener on this device, it promises no more than it does.
+      expect(find.text('They reach this device only while Guardian is open.'), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
+    });
+
+    testWidgets('Sharing says what is shared right now', (tester) async {
+      final List<GuardianRelationship> guardian = <GuardianRelationship>[connection('r1')];
+      final FakeBattery battery = FakeBattery();
+      await _open(tester, guardians: guardian, battery: battery);
+      expect(find.text('Nothing is shared'), findsOneWidget);
+      battery.push(() => battery.shares['r1'] = const BatteryShare());
+      await tester.pumpAndSettle();
+      expect(find.text('Sharing battery'), findsOneWidget);
+    });
+
+    testWidgets('an administrator has no family: no Sharing, no Alerts', (tester) async {
+      await _open(tester, user: _user(role: AuthRole.admin));
+      expect(find.text('Sharing'), findsNothing);
+      expect(find.text('Alerts'), findsNothing);
+      expect(find.text('Privacy'), findsOneWidget);
+    });
+
+    testWidgets('a phone that can listen while closed: its switch replaces the limit', (tester) async {
+      await _open(tester, phone: const BackgroundAlertsStatus(), height: 1200);
+      expect(find.byType(BackgroundAlertsSettings), findsOneWidget);
+      expect(find.text('Alerts'), findsNothing);
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+    });
+  });
+
+  group('Rows', () {
+    testWidgets('Privacy and About open, and Back returns to Settings', (tester) async {
+      await _open(tester);
+      await tester.tap(_row('Privacy'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PrivacyScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(_row('About'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(_sheet, findsOneWidget);
+    });
+
+    testWidgets('the whole profile card edits the name, and pulses only once it is saved', (tester) async {
+      await _open(tester);
+      Object? pulse() => tester.widget<SuccessPulse>(find.byType(SuccessPulse).first).trigger;
+      Future<void> rename(String name) async {
+        await tester.tap(find.text('riya@example.com'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), name);
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+      }
+
+      expect(pulse(), isNull);
+      await rename('Offline');
+      expect(find.textContaining('Not confirmed yet'), findsOneWidget);
+      expect(pulse(), isNull);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(pulse(), isNull);
+      await rename('Riya Rao');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(pulse(), isNotNull);
+    });
+
+    testWidgets('reduced motion: opens at once', (tester) async {
+      await _open(tester, reducedMotion: true);
+      await tester.tap(_close);
+      await tester.pump();
+      await tester.pump();
+      expect(_sheet, findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -190,8 +300,7 @@ void main() {
       final List<String> order = _readingOrder(tester);
       int from = 0;
       for (final String token in <String>[
-        'Settings', 'Close', 'Profile', 'Riya Sharma', 'Notifications',
-        'Theme', 'Privacy', 'About', 'Logout',
+        'Settings', 'Close', 'Riya Sharma', 'Sharing', 'Alerts', 'Privacy', 'About', 'Log out',
       ]) {
         final int i = order.indexWhere((String s) => s.contains(token), from);
         expect(i, greaterThanOrEqualTo(0), reason: '"$token" after #$from in $order');
@@ -200,27 +309,22 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('titles are headings; information is read as one item each and '
-        'is not an action', (tester) async {
+    testWidgets('each row is one item; only what does something is a button', (tester) async {
       final SemanticsHandle handle = tester.ensureSemantics();
       await _open(tester, height: 1200);
 
       expect(tester.getSemantics(find.text('Settings')), isSemantics(isHeader: true));
-      expect(tester.getSemantics(find.text('Profile')), isSemantics(isHeader: true));
-
-      final SemanticsNode profile = tester.getSemantics(find.text('Riya Sharma'));
-      expect(profile.label, contains('riya@example.com'), reason: 'one merged summary');
-      expect(profile, isSemantics(isButton: false, isFocusable: false));
-
       for (final (String label, String value) in <(String, String)>[
-        ('Notifications', 'Not available yet'),
-        ('Theme', 'Dark'),
-        ('About', 'Guardian v1.0.0'),
+        ('Riya Sharma', 'riya@example.com'),
+        ('Sharing', 'What others can see'),
+        ('Privacy', 'Who can see what, and for how long'),
+        ('About', 'Version 1.0.0 and licences'),
       ]) {
         final SemanticsNode node = tester.getSemantics(find.text(label));
         expect(node.label, contains(value), reason: label);
-        expect(node, isSemantics(isButton: false, isFocusable: false), reason: label);
+        expect(node, isSemantics(isButton: true, isFocusable: true), reason: label);
       }
+      expect(tester.getSemantics(find.text('Alerts')), isSemantics(isButton: false, isFocusable: false));
       handle.dispose();
     });
 
@@ -229,7 +333,7 @@ void main() {
       await _open(tester, height: 1200);
 
       expect(tester.getSemantics(_close), isSemantics(tooltip: 'Close', isButton: true));
-      expect(tester.getSemantics(_logout), isSemantics(label: 'Logout', isButton: true));
+      expect(tester.getSemantics(_logout), isSemantics(label: 'Log out', isButton: true));
       handle.dispose();
     });
 
@@ -238,7 +342,7 @@ void main() {
       await _open(tester, height: 1200);
 
       final List<String> labels = _readingOrder(tester);
-      for (final String row in <String>['Notifications', 'Theme', 'Privacy', 'About', 'Logout']) {
+      for (final String row in <String>['Sharing', 'Alerts', 'Privacy', 'About', 'Log out']) {
         expect(labels.where((String l) => l.contains(row)), hasLength(1), reason: '$row in $labels');
       }
       for (final String word in <String>['icon', 'bell', 'palette', 'shield', 'chevron']) {
@@ -278,7 +382,7 @@ void main() {
       expect(_sheet, findsNothing);
     });
 
-    testWidgets('Close is at least 48x48 on Android and Windows', (tester) async {
+    testWidgets('every control is at least 48x48 on Android and Windows', (tester) async {
       await _open(tester);
       for (final TargetPlatform platform in <TargetPlatform>[
         TargetPlatform.android,
@@ -289,46 +393,39 @@ void main() {
         final Size close = tester.getSize(_close);
         expect(close.width, greaterThanOrEqualTo(48), reason: '$platform');
         expect(close.height, greaterThanOrEqualTo(48), reason: '$platform');
-        expect(tester.getSize(_logout).height, greaterThanOrEqualTo(48), reason: '$platform');
+        for (final Finder f in <Finder>[_logout, _row('Riya Sharma'), _row('Sharing'), _row('Privacy')]) {
+          expect(tester.getSize(f).height, greaterThanOrEqualTo(48), reason: '$platform $f');
+        }
       }
       debugDefaultTargetPlatformOverride = null;
     });
   });
 
   group('Keyboard', () {
-    testWidgets('Tab reaches Close and Logout only, in that order, with visible '
-        'focus', (tester) async {
+    testWidgets('Tab reaches everything, top to bottom, and stays inside the sheet', (tester) async {
       await _open(tester, height: 1200);
-
-      FocusNode node(Finder f) => Focus.of(tester.element(
-            find.descendant(of: f, matching: find.byType(Text)).first,
-          ));
-      final FocusNode close = Focus.of(tester.element(find.byIcon(Icons.close_rounded)));
-      final List<FocusNode> expected = <FocusNode>[close, node(_logout)];
-
+      final List<FocusNode> expected = <FocusNode>[
+        Focus.of(tester.element(find.byIcon(Icons.close_rounded))),
+        for (final String t in <String>['Riya Sharma', 'Sharing', 'Privacy', 'About', 'Log out'])
+          Focus.of(tester.element(find.text(t))),
+      ];
       for (int i = 0; i < expected.length; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
         expect(FocusManager.instance.primaryFocus, same(expected[i]), reason: 'Tab #${i + 1}');
       }
-      // Focus stays inside the sheet: the next Tab wraps back to Close.
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pumpAndSettle();
-      expect(FocusManager.instance.primaryFocus, same(close));
-
-      // Logout and Close get the theme's 2px Guardian-blue focus border: the
-      // widgets don't override it.
-      final ThemeData theme = Theme.of(tester.element(_logout));
-      expect(tester.widget<OutlinedButton>(_logout).style?.side, isNull);
-      expect(theme.outlinedButtonTheme.style!.side!.resolve(<WidgetState>{WidgetState.focused}),
-          const BorderSide(color: AppColors.focus, width: AppColors.focusRingWidth));
+      expect(FocusManager.instance.primaryFocus, same(expected.first));
+      for (final String t in <String>['Riya Sharma', 'Sharing', 'Privacy', 'About']) {
+        expect(find.ancestor(of: find.text(t), matching: find.byType(FocusRing)), findsOneWidget, reason: t);
+      }
     });
 
-    testWidgets('Enter on Logout logs out', (tester) async {
+    testWidgets('Enter on Log out logs out', (tester) async {
       final _AuthRepository repo = await _open(tester, height: 1200);
-      for (int i = 0; i < 2; i++) {
-        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      }
+      Focus.of(tester.element(find.text('Log out'))).requestFocus();
+      await tester.pumpAndSettle();
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(repo.logoutCalls, 1);
@@ -336,7 +433,7 @@ void main() {
     });
   });
 
-  group('Logout (behaviour unchanged)', () {
+  group('Log out', () {
     testWidgets('closes the sheet and logs out once, with no confirmation step',
         (tester) async {
       final _AuthRepository repo = await _open(tester);
@@ -349,19 +446,19 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     });
 
-    testWidgets('a failed logout shows the existing message', (tester) async {
+    testWidgets('a failed logout says so', (tester) async {
       final _AuthRepository repo = await _open(tester, failLogout: true);
       await tester.tap(_logout);
       await tester.pumpAndSettle();
 
       expect(repo.logoutCalls, 1);
-      expect(find.text('Could not log out. Please try again.'), findsOneWidget);
+      expect(find.text('Couldn\'t log out. Try again.'), findsOneWidget);
     });
 
     testWidgets('uses the error colour (text and icon), never emergency red',
         (tester) async {
       await _open(tester);
-      final ButtonStyle style = tester.widget<OutlinedButton>(_logout).style!;
+      final ButtonStyle style = tester.widget<TextButton>(_logout).style!;
       expect(style.foregroundColor!.resolve(<WidgetState>{}), AppColors.error);
       expect(find.byIcon(Icons.logout_rounded), findsOneWidget);
     });
@@ -382,7 +479,7 @@ void main() {
           expect(find.text('Settings').hitTestable(), findsOneWidget);
           expect(_close.hitTestable(), findsOneWidget);
 
-          for (final String text in <String>['Riya Sharma', 'Notifications', 'About', 'Logout']) {
+          for (final String text in <String>['Riya Sharma', 'Sharing', 'About', 'Log out']) {
             await tester.ensureVisible(find.text(text));
             await tester.pumpAndSettle();
             expect(find.text(text).hitTestable(), findsOneWidget, reason: text);
@@ -401,7 +498,7 @@ void main() {
         final Rect sheet = tester.getRect(_surface);
         expect(sheet.width, lessThanOrEqualTo(640));
         expect(sheet.center.dx, closeTo(w / 2, 1));
-        expect(find.text('Logout').hitTestable(), findsOneWidget);
+        expect(find.text('Log out').hitTestable(), findsOneWidget);
         debugDefaultTargetPlatformOverride = null;
       });
     }

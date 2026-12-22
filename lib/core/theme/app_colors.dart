@@ -1,5 +1,14 @@
 import 'package:flutter/material.dart';
 
+/// A person's colour: [fill] behind, [ink] for the initial or icon on it.
+@immutable
+class PersonTone {
+  const PersonTone({required this.fill, required this.ink});
+
+  final Color fill;
+  final Color ink;
+}
+
 class AppColors {
   const AppColors._();
 
@@ -8,6 +17,10 @@ class AppColors {
   static const Color surface = Color(0xFF14181E);
   static const Color surfaceContainer = Color(0xFF1A2028);
   static const Color surfaceContainerHigh = Color(0xFF222935);
+
+  /// Quiet (tonal) controls, so they stand out on every card without a border.
+  /// Too light for [textSecondary]; use [primary] or [textPrimary] on it.
+  static const Color surfaceContainerHighest = Color(0xFF2C3543);
 
   // ── Brand ─────────────────────────────────────────────────────────────────
   static const Color primary = Color(0xFF88D0FF);
@@ -51,6 +64,23 @@ class AppColors {
   /// solid [emergency] red would not reach 4.5:1.
   static const Color emergencyOnDark = Color(0xFFFF8A80);
 
+  // ── People ────────────────────────────────────────────────────────────────
+  // One per person, see PersonAvatar.toneFor. Soft clay, sand, teal,
+  // periwinkle, lilac and rose: none can be mistaken for a status colour.
+  // Appending or reordering changes the colour of people already shown.
+  static const List<PersonTone> people = <PersonTone>[
+    PersonTone(fill: Color(0xFFD8A890), ink: Color(0xFF38190B)),
+    PersonTone(fill: Color(0xFFCDC09F), ink: Color(0xFF2E2510)),
+    PersonTone(fill: Color(0xFF93BDC1), ink: Color(0xFF0B2B2F)),
+    PersonTone(fill: Color(0xFFA6B3DC), ink: Color(0xFF172146)),
+    PersonTone(fill: Color(0xFFBFACD8), ink: Color(0xFF2B1A45)),
+    PersonTone(fill: Color(0xFFD5A3B6), ink: Color(0xFF3D1425)),
+  ];
+  static const PersonTone personUnknown = PersonTone(
+    fill: surfaceContainerHighest,
+    ink: textPrimary,
+  );
+
   // ── Lines & overlays ──────────────────────────────────────────────────────
   static final Color borderSubtle = outline.withValues(alpha: 0.16);
   static final Color borderDefault = outline.withValues(alpha: 0.30);
@@ -64,6 +94,8 @@ class AppColors {
     onPrimary: onPrimary,
     secondary: secondary,
     onSecondary: onSecondary,
+    secondaryContainer: surfaceContainerHighest,
+    onSecondaryContainer: primary,
     error: error,
     onError: onError,
     surface: surface,
@@ -73,7 +105,7 @@ class AppColors {
     surfaceContainerLow: surface,
     surfaceContainer: surfaceContainer,
     surfaceContainerHigh: surfaceContainerHigh,
-    surfaceContainerHighest: surfaceContainerHigh,
+    surfaceContainerHighest: surfaceContainerHighest,
     outline: outline,
     outlineVariant: Color(0x298892A0),
     scrim: scrim,

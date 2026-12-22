@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/misc.dart';
 import 'package:guardian/features/location/models/location_models.dart';
+import 'package:guardian/features/location/providers/guardian_sharing.dart';
 import 'package:guardian/features/location/providers/location_providers.dart';
 import 'package:guardian/features/location/repositories/location_repository.dart';
 import 'package:guardian/features/location/services/device_location_source.dart';
+
+import 'family_fakes.dart';
 
 /// In-memory [LocationRepository]: per-relationship state, broadcast to
 /// watchers, with every write recorded and an optional injected failure.
@@ -26,6 +29,9 @@ class FakeLocationRepository implements LocationRepository {
 
   /// When set, writes wait for it (to observe in-progress states).
   Completer<void>? gate;
+
+  /// What the queued write does once it reaches the server.
+  void Function()? settleLate;
 
   final StreamController<void> _changes = StreamController<void>.broadcast();
 
@@ -58,8 +64,57 @@ class FakeLocationRepository implements LocationRepository {
       );
 
   @override
-  Future<void> disableProtectedPersonSharing(String relationshipId) =>
-      _write('disable:$relationshipId', () => shares[relationshipId] = null);
+  Future<void> pauseProtectedPersonSharing(String relationshipId) => _write(
+        'pause:$relationshipId',
+        () => shares[relationshipId] = pausedShare(shares[relationshipId], at: DateTime.now()),
+      );
+
+  @override
+  Future<void> resumeProtectedPersonSharing(String relationshipId) => _write(
+        'resume:$relationshipId',
+        () {
+          final SharedLocation? l = shares[relationshipId]?.latest;
+          shares[relationshipId] = ProtectedPersonLocationShare(
+            enabledAt: shares[relationshipId]?.enabledAt,
+            latest: l == null ? null : _copy(l, pausedAt: null),
+          );
+        },
+      );
+
+  @override
+  Future<void> removeGuardianLocation(List<String> relationshipIds, {void Function()? onSettledLate}) {
+    settleLate = onSettledLate;
+    return _write('remove:${relationshipIds.join(',')}', () {
+      for (final String id in relationshipIds) {
+        guardianLocations[id] = null;
+      }
+    });
+  }
+
+  /// [share] as stored once paused; with no [at], as this device shows it
+  /// before the server has confirmed.
+  static ProtectedPersonLocationShare pausedShare(ProtectedPersonLocationShare? share, {DateTime? at}) =>
+      ProtectedPersonLocationShare(
+        enabledAt: share?.enabledAt,
+        latest: share?.latest == null ? null : _copy(share!.latest!, pausedAt: at),
+        paused: true,
+        pausedAt: at,
+      );
+
+  static SharedLocation _copy(SharedLocation l, {DateTime? pausedAt}) => SharedLocation(
+        latitude: l.latitude,
+        longitude: l.longitude,
+        accuracyMeters: l.accuracyMeters,
+        recordedAt: l.recordedAt,
+        receivedAt: l.receivedAt,
+        pausedAt: pausedAt,
+      );
+
+  @override
+  Future<void> disableProtectedPersonSharing(String relationshipId, {void Function()? onSettledLate}) {
+    settleLate = onSettledLate;
+    return _write('disable:$relationshipId', () => shares[relationshipId] = null);
+  }
 
   @override
   Future<void> recordProtectedPersonLocation(String relationshipId, DeviceLocation location) =>
@@ -92,6 +147,23 @@ class FakeLocationRepository implements LocationRepository {
         accuracyMeters: l.accuracyMeters,
         recordedAt: l.recordedAt,
       );
+}
+
+/// In-memory [GuardianSharingStore]: what is kept on the device.
+class FakeGuardianSharingStore implements GuardianSharingStore {
+  FakeGuardianSharingStore([Set<String> on = const <String>{}]) : on = <String>{...on};
+
+  final Set<String> on;
+  bool failing = false;
+
+  @override
+  Future<bool> read(String uid) async => failing ? throw StateError('unreadable') : on.contains(uid);
+
+  @override
+  Future<void> write(String uid, bool value) async {
+    if (failing) throw StateError('full');
+    value ? on.add(uid) : on.remove(uid);
+  }
 }
 
 /// Scripted [DeviceLocationSource]: no platform calls.
@@ -156,14 +228,19 @@ class FakeDeviceLocationSource implements DeviceLocationSource {
 }
 
 /// Overrides that keep location off the network and off the platform in
-/// widget tests. Without arguments: nothing shared, sharing off.
+/// widget tests. Without arguments: nothing shared, sharing off. The other
+/// family features are faked too ([familyOverrides], or pass [family]).
 List<Override> locationOverrides({
   FakeLocationRepository? repository,
   FakeDeviceLocationSource? source,
+  FakeGuardianSharingStore? store,
   DateTime Function()? now,
+  List<Override>? family,
 }) =>
     <Override>[
+      ...(family ?? familyOverrides()),
       locationRepositoryProvider.overrideWithValue(repository ?? FakeLocationRepository()),
       deviceLocationSourceProvider.overrideWithValue(source ?? FakeDeviceLocationSource()),
+      guardianSharingStoreProvider.overrideWithValue(store ?? FakeGuardianSharingStore()),
       if (now != null) locationClockProvider.overrideWithValue(now),
     ];

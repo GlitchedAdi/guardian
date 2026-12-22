@@ -55,8 +55,15 @@ class GeolocatorLocationSource implements DeviceLocationSource {
     }
   }
 
+  Future<DeviceLocation>? _pending;
+
+  /// Callers at the same time (sharing with two guardians, an alert) get the
+  /// same fix: on iOS a second request makes the first one never answer.
   @override
-  Future<DeviceLocation> currentLocation() async {
+  Future<DeviceLocation> currentLocation() =>
+      _pending ??= _requestLocation().whenComplete(() => _pending = null);
+
+  Future<DeviceLocation> _requestLocation() async {
     final Position position;
     try {
       position = await _platform.getCurrentPosition(

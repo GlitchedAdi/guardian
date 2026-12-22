@@ -6,6 +6,7 @@ import '../models/guardian_relationship.dart';
 import '../models/relationship_role.dart';
 import '../models/relationship_status.dart';
 import '../models/user_experience.dart';
+import 'confirmed_write.dart';
 import 'invitation_code.dart';
 
 class RelationshipService {
@@ -218,6 +219,31 @@ class RelationshipService {
     await _collection.doc(id).update(updates);
   }
 
+  /// Either person ends an accepted connection. One batch closes it and
+  /// deletes everything still shared through it; the rules refuse to close
+  /// while any of it would be left behind. Messages and alerts stay stored
+  /// but neither person can read them any more.
+  Future<void> endConnection(String id) {
+    final DocumentReference<Map<String, dynamic>> connection = _collection.doc(id);
+    return confirmedWrite(() {
+      final WriteBatch batch = _firestore.batch()
+        ..update(connection, <String, dynamic>{
+          'status': RelationshipStatus.removed.value,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      for (final (String collection, String document) in const <(String, String)>[
+        ('locations', 'protectedPerson'),
+        ('locations', 'guardian'),
+        ('battery', 'protectedPerson'),
+        ('photos', 'request'),
+        ('photos', 'latest'),
+      ]) {
+        batch.delete(connection.collection(collection).doc(document));
+      }
+      return batch.commit();
+    });
+  }
+
   /// The guardian's own identity on a relationship (shown to the protected
   /// person). The rules allow only the guardian to write these two fields,
   /// and only with the server's updatedAt.
@@ -258,6 +284,13 @@ class RelationshipService {
     });
   }
 
+  /// Their first guardian stays first when another one is added.
+  static int firstAcceptedFirst(GuardianRelationship a, GuardianRelationship b) {
+    final DateTime none = DateTime.fromMillisecondsSinceEpoch(0);
+    final int byDate = (a.acceptedAt ?? none).compareTo(b.acceptedAt ?? none);
+    return byDate != 0 ? byDate : a.id.compareTo(b.id);
+  }
+
   Stream<List<GuardianRelationship>> getRelationshipsForProtectedPerson(
       String protectedPersonUid) {
     return _collection
@@ -267,7 +300,8 @@ class RelationshipService {
         .map((snapshot) {
       return snapshot.docs
           .map((doc) => GuardianRelationship.fromMap(doc.data(), doc.id))
-          .toList();
+          .toList()
+        ..sort(firstAcceptedFirst);
     });
   }
 

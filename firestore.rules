@@ -38,6 +38,16 @@ rules_version = '2';
 //   location is ever stranded). Closing an accepted relationship must remove
 //   both location documents in the same batch, and a relationship can't be
 //   created over location documents already stored under its id.
+// * Family features (Phase 15) live under the relationship too, and are
+//   readable only by its two participants while it is ACCEPTED:
+//     messages/{id}            append-only text, stamped with server time
+//     reads/{uid}              each participant's own "read up to" marker
+//     alerts/{id}              append-only; only the recipient acknowledges
+//     battery/protectedPerson  opt-in, same consent model as location
+//     photos/request, latest   the guardian asks; only the protected person
+//                              can answer, and only the latest photo is kept
+//   Closing removes battery and photos with the locations. Messages, alerts
+//   and read markers stay stored but no client can read them any more.
 // * Admins (seeded outside the client) can read/list profiles. Through the
 //   client they have no relationship powers beyond an ordinary user's;
 //   operators repair data with the Admin SDK, which these rules don't govern.
@@ -81,6 +91,54 @@ service cloud.firestore {
 
     function locationPath(relationshipId, party) {
       return /databases/$(database)/documents/guardian_relationships/$(relationshipId)/locations/$(party);
+    }
+
+    function relatedPath(relationshipId, collection, id) {
+      return /databases/$(database)/documents/guardian_relationships/$(relationshipId)/$(collection)/$(id);
+    }
+
+    // ── Family features: who may act (Phase 15) ─────────────────────────────
+    // Each reads the relationship document (cached within one request).
+    function connection(relationshipId) {
+      return get(relationshipPath(relationshipId)).data;
+    }
+
+    function inAcceptedConnection(relationshipId) {
+      return signedIn()
+        && connection(relationshipId).status == 'accepted'
+        && request.auth.uid in [connection(relationshipId).guardianUid,
+                                connection(relationshipId).protectedPersonUid];
+    }
+
+    function isAcceptedGuardian(relationshipId) {
+      return inAcceptedConnection(relationshipId)
+        && request.auth.uid == connection(relationshipId).guardianUid;
+    }
+
+    function isAcceptedProtectedPerson(relationshipId) {
+      return inAcceptedConnection(relationshipId)
+        && request.auth.uid == connection(relationshipId).protectedPersonUid;
+    }
+
+    // A participant deleting shared data in the batch that closes the
+    // connection (or after it closed).
+    function isClosingParticipant(relationshipId) {
+      return signedIn()
+        && request.auth.uid in [connection(relationshipId).guardianUid,
+                                connection(relationshipId).protectedPersonUid]
+        && getAfter(relationshipPath(relationshipId)).data.status != 'accepted';
+    }
+
+    // Text with something other than whitespace in it.
+    function isText(value, max) {
+      return value is string && value.size() <= max && value.trim().size() > 0;
+    }
+
+    // The device clock may run slightly ahead; older than a day is refused.
+    function isRecentReading(time) {
+      return time is timestamp
+        && time <= request.time + duration.value(5, 'm')
+        && time > request.time - duration.value(1, 'd');
     }
 
     function pairPath(guardianUid, protectedPersonUid) {
@@ -227,6 +285,14 @@ service cloud.firestore {
           || existsAfter(locationPath(relationshipId, 'guardian'));
       }
 
+      // Battery and photos are removed with the connection, like location.
+      function hasSharedDataAfter() {
+        return hasLocationsAfter()
+          || existsAfter(relatedPath(relationshipId, 'battery', 'protectedPerson'))
+          || existsAfter(relatedPath(relationshipId, 'photos', 'request'))
+          || existsAfter(relatedPath(relationshipId, 'photos', 'latest'));
+      }
+
       // Consent model. Only status (plus acceptedAt on acceptance) and
       // updatedAt may change; identity, initiator, creation time and role
       // are untouched.
@@ -234,7 +300,8 @@ service cloud.firestore {
       //   pending  -> rejected   protected person only
       //   pending  -> cancelled  guardian only
       //   accepted -> removed    either participant, in one batch that also
-      //                          deletes both location documents
+      //                          deletes both location documents, battery
+      //                          and photos
       // (Only an accepted relationship can hold location, so the other
       // closures have nothing to clean up.)
       function isValidTransition() {
@@ -253,7 +320,7 @@ service cloud.firestore {
             || (before == 'accepted' && after == 'removed'
               && (isGuardian() || isProtectedPerson())
               && changed.hasOnly(['status', 'updatedAt'])
-              && !hasLocationsAfter())
+              && !hasSharedDataAfter())
           );
       }
 
@@ -285,9 +352,14 @@ service cloud.firestore {
         && (resource.data.guardianUid == request.auth.uid
             || resource.data.protectedPersonUid == request.auth.uid);
 
-      // Never over location left at this id (e.g. by a deletion outside the
+      // Never over anything left at this id (e.g. by a deletion outside the
       // client), so stored data can't be reattached to new participants.
-      allow create: if signedIn() && isValidInvitation() && !hasLocations();
+      // Rules can't see leftover messages and alerts: delete a relationship
+      // recursively (see docs/DATABASE.md).
+      allow create: if signedIn() && isValidInvitation() && !hasLocations()
+        && !exists(relatedPath(relationshipId, 'battery', 'protectedPerson'))
+        && !exists(relatedPath(relationshipId, 'photos', 'request'))
+        && !exists(relatedPath(relationshipId, 'photos', 'latest'));
 
       allow update: if signedIn()
         && (isValidTransition() || isValidIdentityUpdate() || isValidClaim());
@@ -300,17 +372,20 @@ service cloud.firestore {
     // guardian_relationships/{relationshipId}/locations/{party}
     //   party 'protectedPerson': the protected person's periodic location.
     //     The document existing IS their consent: they create it (no
-    //     coordinates) to start sharing and delete it to stop, which also
-    //     removes the stored location. Updates can't recreate it.
-    //   party 'guardian': the guardian's location, shared only when they
-    //     choose ("Share my location").
+    //     coordinates) to start sharing and delete it to remove everything.
+    //     Updates can't recreate it. Setting pausedAt (server time) pauses:
+    //     the last location stays, and no fix is accepted until it is
+    //     removed again.
+    //   party 'guardian': the guardian's location, while they choose to share
+    //     it. It never carries a pause: the protected person could read it.
     // Removing an accepted relationship deletes both documents atomically
     // (enforced by the relationship rule). Documents whose relationship no
     // longer exists are unreachable by every client; only the Admin SDK can
     // remove them.
     // Fields: latitude, longitude, accuracy (optional), recordedAt (when the
     // device obtained the fix), updatedAt (server time), and enabledAt
-    // (server time consent was given; protectedPerson only).
+    // (server time consent was given) and pausedAt (server time, only while
+    // paused); the last two on protectedPerson only.
     // Direction comes from the document id and the relationship itself, so no
     // uid field exists to redirect. recordedAt must strictly increase, so a
     // late or replayed write can never replace a newer location.
@@ -358,7 +433,7 @@ service cloud.firestore {
         && isAccepted();
       allow list: if false;
 
-      // Consent (protected person) or a manual share (guardian).
+      // Consent (protected person) or a first location (guardian).
       allow create: if signedIn() && isOwner() && isAccepted() && (
         (party == 'protectedPerson'
           && request.resource.data.keys().hasOnly(['enabledAt', 'updatedAt'])
@@ -370,12 +445,28 @@ service cloud.firestore {
           && isValidFix(request.resource.data))
       );
 
-      // A new fix from the owning side; consent time is never rewritten.
+      // A new fix; consent time is never rewritten, and none is accepted
+      // while paused (e.g. one queued on another device).
+      function isFixUpdate() {
+        return !('pausedAt' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['latitude', 'longitude', 'accuracy', 'recordedAt', 'updatedAt'])
+          && isValidFix(request.resource.data)
+          && isNewerFix();
+      }
+
+      // Pausing or resuming, and nothing else in the same write. A pause
+      // keeps its time: it can't be moved, only ended.
+      function isPauseChange() {
+        let d = request.resource.data;
+        return party == 'protectedPerson'
+          && d.diff(resource.data).affectedKeys().hasOnly(['pausedAt'])
+          && (!('pausedAt' in d)
+              || (!('pausedAt' in resource.data) && d.pausedAt == request.time));
+      }
+
       allow update: if signedIn() && isOwner() && isAccepted()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['latitude', 'longitude', 'accuracy', 'recordedAt', 'updatedAt'])
-        && isValidFix(request.resource.data)
-        && isNewerFix();
+        && (isFixUpdate() || isPauseChange());
 
       // Not accepted once this write's batch completes: either already
       // closed, or being closed by the same batch (see accepted -> removed).
@@ -383,10 +474,165 @@ service cloud.firestore {
         return getAfter(relationshipPath(relationshipId)).data.status != 'accepted';
       }
 
-      // The owner can always remove their own location (stopping sharing).
+      // The owner can always remove their own location (removing it).
       // Either participant (judged before the write) can remove the rest once
       // the relationship is closed, including in the batch that closes it.
       allow delete: if signedIn() && (isOwner() || (isParticipant() && isClosedAfter()));
+    }
+
+    // ── Messages (Phase 15) ──────────────────────────────────────────────────
+    // { senderUid, text, sentAt }. Append-only: nobody edits or deletes, so
+    // neither side can rewrite what was said.
+    match /guardian_relationships/{relationshipId}/messages/{messageId} {
+      allow read: if inAcceptedConnection(relationshipId);
+      allow create: if inAcceptedConnection(relationshipId)
+        && request.resource.data.keys().hasOnly(['senderUid', 'text', 'sentAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && isText(request.resource.data.text, 2000)
+        && request.resource.data.sentAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Each participant's own marker (when the newest message they saw was
+    // sent; never moved back), private to them: there are no read
+    // receipts, so it isn't readable by the other side.
+    match /guardian_relationships/{relationshipId}/reads/{uid} {
+      allow get: if inAcceptedConnection(relationshipId) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if inAcceptedConnection(relationshipId)
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastReadAt'])
+        && request.resource.data.lastReadAt is timestamp
+        && request.resource.data.lastReadAt <= request.time
+        && (resource == null || request.resource.data.lastReadAt >= resource.data.lastReadAt);
+      allow delete: if false;
+    }
+
+    // ── Alerts (Phase 15) ────────────────────────────────────────────────────
+    // { senderUid, message, createdAt, acknowledgedAt, and optionally
+    //   latitude, longitude, accuracy, locationRecordedAt }.
+    // The sender can't acknowledge their own alert, and an acknowledgement
+    // can't be undone or re-dated.
+    match /guardian_relationships/{relationshipId}/alerts/{alertId} {
+      function hasValidPlace(d) {
+        return d.latitude is number && d.latitude >= -90 && d.latitude <= 90
+          && d.longitude is number && d.longitude >= -180 && d.longitude <= 180
+          && (d.get('accuracy', null) == null
+              || (d.accuracy is number && d.accuracy >= 0 && d.accuracy <= 100000))
+          && isRecentReading(d.locationRecordedAt);
+      }
+
+      function hasNoPlace(d) {
+        return !d.keys().hasAny(['latitude', 'longitude', 'accuracy', 'locationRecordedAt']);
+      }
+
+      allow read: if inAcceptedConnection(relationshipId);
+      allow create: if inAcceptedConnection(relationshipId)
+        && request.resource.data.keys().hasOnly(
+             ['senderUid', 'message', 'createdAt', 'acknowledgedAt',
+              'latitude', 'longitude', 'accuracy', 'locationRecordedAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && isText(request.resource.data.message, 500)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.acknowledgedAt == null
+        && (hasNoPlace(request.resource.data) || hasValidPlace(request.resource.data));
+      allow update: if inAcceptedConnection(relationshipId)
+        && request.auth.uid != resource.data.senderUid
+        && resource.data.acknowledgedAt == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acknowledgedAt'])
+        && request.resource.data.acknowledgedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ── Battery (Phase 15) ───────────────────────────────────────────────────
+    // Same consent model as location: the document existing is the consent.
+    match /guardian_relationships/{relationshipId}/battery/{party} {
+      allow get: if party == 'protectedPerson' && inAcceptedConnection(relationshipId);
+      allow list: if false;
+      allow create: if party == 'protectedPerson'
+        && isAcceptedProtectedPerson(relationshipId)
+        && request.resource.data.keys().hasOnly(['enabledAt', 'updatedAt'])
+        && request.resource.data.enabledAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if party == 'protectedPerson'
+        && isAcceptedProtectedPerson(relationshipId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['level', 'charging', 'recordedAt', 'updatedAt'])
+        && request.resource.data.level is int
+        && request.resource.data.level >= 0 && request.resource.data.level <= 100
+        && request.resource.data.charging is bool
+        && isRecentReading(request.resource.data.recordedAt)
+        && (!('recordedAt' in resource.data)
+            || request.resource.data.recordedAt > resource.data.recordedAt)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if (party == 'protectedPerson' && isAcceptedProtectedPerson(relationshipId))
+        || isClosingParticipant(relationshipId);
+    }
+
+    // ── Photos (Phase 15) ────────────────────────────────────────────────────
+    // photos/request: { status, requestedAt, answeredAt }. The guardian asks;
+    //   the protected person answers 'sent' or 'declined'. Nothing on their
+    //   device happens without them.
+    // photos/latest: { image, takenAt, updatedAt }. Written only by the
+    //   protected person, removable by them at any time.
+    match /guardian_relationships/{relationshipId}/photos/{photoId} {
+      function isAsk(d) {
+        return d.keys().hasOnly(['status', 'requestedAt', 'answeredAt'])
+          && d.status == 'pending'
+          && d.requestedAt == request.time
+          && d.answeredAt == null;
+      }
+
+      function isPhoto(d) {
+        return d.keys().hasOnly(['image', 'takenAt', 'updatedAt'])
+          && d.image is bytes && d.image.size() > 0 && d.image.size() <= 716800
+          && isRecentReading(d.takenAt)
+          && d.updatedAt == request.time;
+      }
+
+      allow get: if photoId in ['request', 'latest'] && inAcceptedConnection(relationshipId);
+      allow list: if false;
+
+      allow create: if
+        (photoId == 'request' && isAcceptedGuardian(relationshipId)
+          && isAsk(request.resource.data))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId)
+          && isPhoto(request.resource.data));
+
+      allow update: if
+        // Asking again, once the last request was answered.
+        (photoId == 'request' && isAcceptedGuardian(relationshipId)
+          && resource.data.status != 'pending'
+          && isAsk(request.resource.data))
+        // Answering a pending request. 'sent' needs a photo stored with it.
+        || (photoId == 'request' && isAcceptedProtectedPerson(relationshipId)
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'answeredAt'])
+          && request.resource.data.answeredAt == request.time
+          && (request.resource.data.status == 'declined'
+              || (request.resource.data.status == 'sent'
+                  && getAfter(relatedPath(relationshipId, 'photos', 'latest')).data.updatedAt
+                       == request.time)))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId)
+          && isPhoto(request.resource.data));
+
+      allow delete: if
+        (photoId == 'request' && isAcceptedGuardian(relationshipId))
+        || (photoId == 'latest' && isAcceptedProtectedPerson(relationshipId))
+        || isClosingParticipant(relationshipId);
+    }
+
+    // ── Push devices (Phase 15) ──────────────────────────────────────────────
+    // users/{uid}/devices/{id}: { token, updatedAt }. Only the owner; read by
+    // the Admin SDK when it sends a notification.
+    match /users/{userId}/devices/{deviceId} {
+      allow get, delete: if signedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && isText(request.resource.data.token, 4096)
+        && request.resource.data.updatedAt == request.time;
     }
 
     // ── Invitations (Phase 12) ───────────────────────────────────────────────

@@ -13,8 +13,10 @@ import 'package:guardian/features/auth/presentation/login_screen.dart';
 import 'package:guardian/features/auth/presentation/widgets/widgets.dart';
 import 'package:guardian/features/auth/providers/auth_providers.dart';
 import 'package:guardian/features/dashboard/presentation/dashboard_screen.dart';
+import 'package:guardian/features/dashboard/presentation/pages/home_page.dart';
 import 'package:guardian/features/family/models/models.dart';
 import 'package:guardian/features/family/providers/family_providers.dart';
+import 'package:guardian/features/protected/presentation/pages/protected_home_page.dart';
 import 'package:guardian/features/protected/presentation/protected_home_screen.dart';
 
 
@@ -240,27 +242,32 @@ void main() {
   });
 
   group('Ordinary icons stay Material', () {
-    testWidgets('Home: activity keeps its Material icon', (tester) async {
+    testWidgets('Home: adding someone keeps its Material icon', (tester) async {
       _size(tester, 390, 844);
       await tester.pumpWidget(_app(const DashboardScreen()));
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.history_rounded), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(HomePage), matching: find.byIcon(Icons.person_add_alt_1_rounded)),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('Protected Person: data rows and controls keep Material icons',
+    testWidgets('Protected Person: actions keep Material icons',
         (tester) async {
       _size(tester, 390, 1200);
       await tester.pumpWidget(_app(const ProtectedHomeScreen()));
       await tester.pumpAndSettle();
-      for (final IconData icon in <IconData>[
-        Icons.place_outlined,
-        Icons.battery_unknown_rounded,
-        Icons.history_rounded,
-        Icons.tune_rounded,
-      ]) {
-        expect(find.byIcon(icon), findsOneWidget, reason: '$icon');
-      }
-      // Only the empty state carries the shield; the data rows don't.
+      final Finder home = find.byType(ProtectedHomePage);
+      expect(
+        find.descendant(
+          of: home,
+          matching: find.byWidgetPredicate((Widget w) =>
+              w is Icon && <IconData>[Icons.qr_code_scanner_rounded, Icons.keyboard_rounded].contains(w.icon)),
+        ),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: home, matching: find.byIcon(Icons.group_outlined)), findsOneWidget);
+      // Only the empty state carries the shield; the actions don't.
       expect(find.byType(GuardianShield), findsOneWidget);
     });
 

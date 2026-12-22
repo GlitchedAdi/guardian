@@ -51,7 +51,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyCyirXqgjAwhlp4mXMaZLw0GAQ_fLjhe1s',
-    appId: '1:1044669486682:android:1fcf1412c176f7aa762a63',
+    appId: '1:1044669486682:android:29ed6ba507c3163c762a63',
     messagingSenderId: '1044669486682',
     projectId: 'gurdian-6a321',
     storageBucket: 'gurdian-6a321.firebasestorage.app',

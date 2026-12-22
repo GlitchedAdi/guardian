@@ -57,6 +57,9 @@ class FirestoreRelationshipRepository implements RelationshipRepository {
   }
 
   @override
+  Future<void> endConnection(String id) => _service.endConnection(id);
+
+  @override
   Future<void> updateGuardianIdentity(
     String id, {
     required String displayName,

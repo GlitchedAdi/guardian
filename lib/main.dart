@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'firebase_options.dart';
 import 'core/router/router.dart';
 import 'core/theme/theme.dart';
+import 'core/widgets/guardian_scroll_behavior.dart';
 import 'features/auth/providers/auth_providers.dart';
+import 'features/push/push.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,10 +37,14 @@ class GuardianApp extends ConsumerWidget {
       }
     });
 
+    // Registers this device for whoever signs in, and lets go of it after.
+    if (pushEnabled) ref.listen(pushStateProvider, (_, _) {});
+
     return MaterialApp.router(
       title: 'Guardian',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark(),
+      scrollBehavior: const GuardianScrollBehavior(),
       routerConfig: AppRouter.router,
     );
   }

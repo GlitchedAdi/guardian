@@ -1,5 +1,5 @@
 name: guardian
-description: "A new Flutter project."
+description: "Consent-based family safety: location, messages, alerts and photos."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -49,6 +49,14 @@ dependencies:
   # Device location for family location sharing (Phase 13): when-in-use
   # permission and single fixes only; no background location.
   geolocator: ^14.1.1
+  battery_plus: ^7.1.2
+  image_picker: ^1.2.4
+  url_launcher: ^6.3.3
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.1
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:

@@ -13,7 +13,8 @@ import 'family_page.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Invitation review (the person being invited, after redeeming a code).
-// Who is inviting comes from the relationship's guardian identity
+// The person inviting is the page; what connecting means is read on the way to
+// the buttons. Who they are comes from the relationship's guardian identity
 // projection; no profile is read. Accept = pending → accepted (server time),
 // then this person's own name from their own profile is shared. Decline =
 // pending → rejected, nothing shared.
@@ -28,7 +29,9 @@ class InvitationReviewScreen extends ConsumerStatefulWidget {
   static const String locationStatement =
       'Your location is shared only if you turn on location sharing. They can '
       'share their location with you when they choose.';
-  static const String notSharedStatement = 'Battery and activity aren\'t shared.';
+  static const String notSharedStatement =
+      'Your battery level is shared only if you turn it on. They can ask for a photo, but only you '
+      'can take and send one. You can message and alert each other.';
 
   static const String unavailableMessage =
       'This invitation isn\'t available. It may have been cancelled or already '
@@ -40,6 +43,9 @@ class InvitationReviewScreen extends ConsumerStatefulWidget {
 
 class _InvitationReviewScreenState extends ConsumerState<InvitationReviewScreen> {
   bool _answering = false;
+
+  /// The server has their acceptance: only now is it said, with one pulse.
+  bool _confirmed = false;
   String? _error;
 
   Future<void> _accept(AppUser me) async {
@@ -54,7 +60,10 @@ class _InvitationReviewScreenState extends ConsumerState<InvitationReviewScreen>
       if (!mounted) return;
       // The experience is resolved from accepted relationships.
       ref.invalidate(userExperienceProvider);
-      context.goNamed('protected');
+      setState(() => _confirmed = true);
+      // Long enough to see it happen; not at all under reduced motion.
+      await Future<void>.delayed(AppMotion.of(context, AppMotion.pulse));
+      if (mounted) context.goNamed('protected');
     } catch (_) {
       _fail();
     }
@@ -113,8 +122,11 @@ class _InvitationReviewScreenState extends ConsumerState<InvitationReviewScreen>
           return _closed(InvitationReviewScreen.unavailableMessage);
         }
         return switch (r.status) {
+          _ when _confirmed => _accepted(r),
           RelationshipStatus.pending => _decision(r, me),
-          RelationshipStatus.accepted => _accepted(),
+          // This device shows it as accepted before the server has confirmed it.
+          RelationshipStatus.accepted when _answering => _decision(r, me),
+          RelationshipStatus.accepted => _accepted(r),
           RelationshipStatus.rejected => _closed('You declined this invitation. Nothing was shared.'),
           RelationshipStatus.cancelled => _closed('This invitation was cancelled by the person who sent it.'),
           RelationshipStatus.removed => _closed('This connection has ended.'),
@@ -123,110 +135,92 @@ class _InvitationReviewScreenState extends ConsumerState<InvitationReviewScreen>
     );
   }
 
+  static String _who(GuardianRelationship r) =>
+      nonEmptyText(r.guardianDisplayName) ?? nonEmptyText(r.guardianEmail) ?? 'Someone using Guardian';
+
+  /// The same person through asking and connected, so accepting changes this
+  /// heading in place and pulses the avatar.
+  Widget _heading(GuardianRelationship r, String name, List<String> details) => Semantics(
+        liveRegion: _confirmed,
+        child: PersonHeading(
+          name: name,
+          avatarName: nonEmptyText(r.guardianDisplayName),
+          details: details,
+          pulse: _confirmed,
+        ),
+      );
+
   Widget _decision(GuardianRelationship r, AppUser me) {
-    final textTheme = context.textTheme;
-    final String? name = _nonEmpty(r.guardianDisplayName);
-    final String? email = _nonEmpty(r.guardianEmail);
-    final String who = name ?? email ?? 'Someone using Guardian';
+    final TextTheme textTheme = context.textTheme;
+    final String? name = nonEmptyText(r.guardianDisplayName);
+    final String? email = nonEmptyText(r.guardianEmail);
 
     return FamilyPage(
-      title: 'Invitation to connect',
+      title: 'Invitation',
+      header: _heading(r, _who(r), <String>[
+        'wants to be your guardian.',
+        if (name != null && email != null) email,
+      ]),
+      footer: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (_error != null) ...<Widget>[
+            FamilyNotice(message: _error!, isError: true),
+            const SizedBox(height: AppSpacing.md),
+          ],
+          GuardianButton(
+            label: 'Accept',
+            size: GuardianButtonSize.large,
+            expanded: true,
+            isLoading: _answering,
+            onPressed: _answering ? null : () => _accept(me),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          GuardianButton(
+            label: 'Decline',
+            variant: GuardianButtonVariant.text,
+            expanded: true,
+            onPressed: _answering ? null : _decline,
+          ),
+        ],
+      ),
       children: <Widget>[
-        // Who is inviting: one summary for screen readers.
-        MergeSemantics(
-          child: Container(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: AppBorderRadius.card,
-              border: Border.all(color: AppColors.borderSubtle),
-            ),
+        for (final (IconData icon, String line) in const <(IconData, String)>[
+          (Icons.badge_outlined, 'They\'ll see your name, that you\'re connected, and since when.'),
+          (Icons.location_on_outlined, InvitationReviewScreen.locationStatement),
+          (Icons.lock_outline_rounded, InvitationReviewScreen.notSharedStatement),
+          (Icons.logout_rounded, 'Either of you can end the connection at any time.'),
+        ])
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.md),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                PersonAvatar(name: name),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(who, style: textTheme.titleLarge),
-                      if (name != null && email != null)
-                        Text(
-                          email,
-                          style: textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
-                        ),
-                      const SizedBox(height: AppSpacing.xs),
-                      Text('wants to be your guardian.', style: textTheme.bodyLarge),
-                    ],
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: ExcludeSemantics(child: Icon(icon, size: 22, color: AppColors.textSecondary)),
                 ),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(child: Text(line, style: textTheme.bodyLarge)),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: AppSpacing.xl),
-        const SectionHeader(title: 'What connecting means'),
-        const SizedBox(height: AppSpacing.sm),
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.lg),
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: AppBorderRadius.card,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'They\'ll see your name, that you\'re connected, and since when.',
-                style: textTheme.bodyLarge,
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Text(InvitationReviewScreen.locationStatement, style: textTheme.bodyLarge),
-              const SizedBox(height: AppSpacing.sm),
-              Text(InvitationReviewScreen.notSharedStatement, style: textTheme.bodyLarge),
-              const SizedBox(height: AppSpacing.sm),
-              Text(
-                'Changing or ending a connection isn\'t available in the app yet.',
-                style: textTheme.bodyMedium?.copyWith(color: AppColors.textSecondary),
-              ),
-            ],
-          ),
-        ),
-        if (_error != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          FamilyNotice(message: _error!, isError: true),
-        ],
-        const SizedBox(height: AppSpacing.xl),
-        GuardianButton(
-          label: 'Accept',
-          expanded: true,
-          icon: busyIndicator(_answering),
-          onPressed: _answering ? null : () => _accept(me),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton(
-            style: OutlinedButton.styleFrom(visualDensity: VisualDensity.standard),
-            onPressed: _answering ? null : _decline,
-            child: const Text('Decline'),
-          ),
-        ),
       ],
     );
   }
 
-  Widget _accepted() => FamilyPage(
-        title: 'You\'re connected',
-        intro: 'You accepted this invitation.',
-        children: <Widget>[
-          GuardianButton(
-            label: 'Open Guardian',
-            expanded: true,
-            onPressed: () => context.goNamed('protected'),
-          ),
-        ],
+  Widget _accepted(GuardianRelationship r) => FamilyPage(
+        title: 'Invitation',
+        header: _heading(r, 'You\'re connected', <String>['${_who(r)} is your guardian.']),
+        footer: _confirmed
+            ? null
+            : GuardianButton(
+                label: 'Open Guardian',
+                size: GuardianButtonSize.large,
+                expanded: true,
+                onPressed: () => context.goNamed('protected'),
+              ),
+        children: const <Widget>[],
       );
 
   Widget _closed(String message) => FamilyPage(
@@ -236,15 +230,11 @@ class _InvitationReviewScreenState extends ConsumerState<InvitationReviewScreen>
           const SizedBox(height: AppSpacing.xl),
           GuardianButton(
             label: 'Back to Home',
-            variant: GuardianButtonVariant.outlined,
+            variant: GuardianButtonVariant.tonal,
             expanded: true,
             onPressed: _home,
           ),
         ],
       );
 
-  static String? _nonEmpty(String? s) {
-    final String? t = s?.trim();
-    return (t == null || t.isEmpty) ? null : t;
-  }
 }
